@@ -10,7 +10,8 @@
     장(chapter) → 책의 장. 장 제목 페이지가 하나 생긴다.
     영상 한 편   → 그 장 안의 절. 원고(drafts/영상ID.md) 하나가 XHTML 하나가 된다.
     장에 넣지 않은 영상은 장 없이 절만 그 자리에 둔다.
-앞부분: 표지 → 출처와 알림 → 제목. 목차 페이지(nav)는 읽는 순서(spine)에 넣지 않는다.
+앞부분: 표지 → 출처와 알림 → 제목 → 목차. 목차 페이지에는 절마다 원 영상 링크('원 영상')를 단다.
+(뷰어용 목차 nav.xhtml은 읽는 순서(spine)에 넣지 않는다.)
 원고 끝의 '작성 메모'는 빼고 넣는다. 원고가 아직 없는 영상은 건너뛴다.
 
 bin/Thursday/epub/build_epub_ordered.py의 원고 해석·XHTML·검사 코드를 옮겨 와 일반화했다.
@@ -21,7 +22,6 @@ import html
 import io
 import os
 import re
-import shutil
 import subprocess
 import uuid
 import xml.etree.ElementTree as ET
@@ -62,8 +62,13 @@ td, th { border: 1px solid #999; padding: 0.2em 0.5em; }
 .credits h1 { font-size: 1.3em; margin: 1em 0 1em 0; }
 .credits h2 { font-size: 1em; margin: 1.4em 0 0.5em 0; }
 .credits p { text-indent: 0; text-align: left; font-size: 0.9em; }
-.credits ol.sources { list-style: none; margin-left: 0; font-size: 0.85em; }
-.credits ol.sources li { margin-bottom: 0.6em; word-break: break-all; }
+.contents h1 { font-size: 1.3em; margin: 1em 0 1em 0; }
+.contents ol { list-style: none; margin: 0 0 0.6em 0; padding: 0; }
+.contents ol ol { margin: 0.3em 0 0.8em 1.2em; }
+.contents li { margin: 0 0 0.4em 0; }
+.contents li.chapter > a { font-weight: bold; }
+.contents a { color: inherit; text-decoration: none; }
+.contents a.source { font-size: 0.8em; color: #777; margin-left: 0.5em; text-decoration: underline; }
 nav ol { list-style: none; margin-left: 0; }
 nav ol ol { margin-left: 1.2em; }
 """
@@ -269,17 +274,32 @@ def credits_xhtml(meta, sections, made_date, lang):
               "<p>각 절은 해당 영상의 자막을 바탕으로 영상 내용을 책 문장으로 옮겨 쓴 것입니다. "
               "자동 생성 자막의 음성 인식 오류 때문에 일부 낱말이나 문장은 원래 영상과 다를 수 있습니다. "
               "정확한 내용은 원 영상에서 확인하시기 바랍니다.</p>",
-              "<h2>절별 원 영상</h2>", '<ol class="sources">']
-    for number, section in enumerate(sections, 1):
-        channel = " (%s)" % esc(section["channel"]) if section["channel"] else ""
-        lines.append('<li>%d. %s%s<br/><a href="%s">%s</a></li>'
-                     % (number, esc(section["title"]), channel, esc(section["url"]), esc(section["url"])))
-    lines += ["</ol>", "</section>", "</body>"]
+              "<h2>원 영상</h2>",
+              "<p>각 절의 원 영상은 목차에 '원 영상' 링크로 넣어 두었습니다.</p>",
+              "</section>", "</body>"]
     return xhtml_doc("출처와 알림", "\n".join(lines), lang)
 
 
+def contents_xhtml(order, lang):
+    """본문 앞의 목차 페이지. 장 아래에 절을 두고, 절마다 원 영상 링크를 단다(주소는 글자로 드러내지 않는다)."""
+    def section_line(s):
+        return ('<li><a href="%s#%s">%s</a><a class="source" href="%s">원 영상</a></li>'
+                % (s["file"], s["anchor"], esc(s["title"]), esc(s["url"])))
+    lines = ['<body epub:type="frontmatter">', '<section class="contents" id="contents">', "<h1>목차</h1>", "<ol>"]
+    for part in order:
+        if part["kind"] == "chapter":
+            lines.append('<li class="chapter"><a href="%s#%s">%s</a>' % (part["file"], part["anchor"], esc(part["title"])))
+            lines.append("<ol>")
+            lines.extend(section_line(s) for s in part["sections"])
+            lines.append("</ol></li>")
+        else:
+            lines.append(section_line(part["section"]))
+    lines += ["</ol>", "</section>", "</body>"]
+    return xhtml_doc("목차", "\n".join(lines), lang)
+
+
 FRONT_ENTRIES = (("표지", "cover.xhtml#cover"), ("출처와 알림", "credits.xhtml#credits"),
-                 ("제목", "titlepage.xhtml#titlepage"))
+                 ("제목", "titlepage.xhtml#titlepage"), ("목차", "contents.xhtml#contents"))
 
 
 def nav_xhtml(entries, lang):
@@ -296,6 +316,7 @@ def nav_xhtml(entries, lang):
     lines += ["</ol>", "</nav>", '<nav epub:type="landmarks" id="landmarks" hidden="hidden">', "<h2>길잡이</h2>", "<ol>",
               '<li><a epub:type="cover" href="cover.xhtml#cover">표지</a></li>',
               '<li><a epub:type="titlepage" href="titlepage.xhtml#titlepage">표제지</a></li>',
+              '<li><a epub:type="toc" href="contents.xhtml#contents">목차</a></li>',
               "</ol>", "</nav>", "</body>"]
     return xhtml_doc("목차", "\n".join(lines), lang)
 
@@ -476,13 +497,15 @@ def build_epub(book, cover_bytes, out_path=None, today=None):
              ("OEBPS/cover.xhtml", cover_xhtml(meta["title"], lang)),
              ("OEBPS/credits.xhtml", credits_xhtml(meta, sections, made_date, lang)),
              ("OEBPS/titlepage.xhtml", titlepage_xhtml(meta, lang)),
+             ("OEBPS/contents.xhtml", contents_xhtml(order, lang)),
              ("OEBPS/nav.xhtml", nav_xhtml(toc_entries, lang))]
     items = [("css", "style.css", "text/css", None), ("cover-image", "cover.jpg", "image/jpeg", "cover-image"),
              ("cover", "cover.xhtml", "application/xhtml+xml", None),
              ("credits", "credits.xhtml", "application/xhtml+xml", None),
              ("titlepage", "titlepage.xhtml", "application/xhtml+xml", None),
+             ("contents", "contents.xhtml", "application/xhtml+xml", None),
              ("nav", "nav.xhtml", "application/xhtml+xml", "nav")]
-    spine = ["cover", "credits", "titlepage"]
+    spine = ["cover", "credits", "titlepage", "contents"]
     for part in order:
         if part["kind"] == "chapter":
             files.append(("OEBPS/" + part["file"], chapter_xhtml(part, lang)))
@@ -533,7 +556,7 @@ def safe_file_name(title):
 # ---------------------------------------------------------------- 검사
 def check_epub(path, sections, java=None, epubcheck_jar=None):
     """만든 EPUB을 검사한다. 돌려주는 것: [(항목, 통과 여부, 설명)].
-    epubcheck는 java와 jar가 있을 때만 돌리고, 없으면 '건너뜀'으로 통과 처리한다."""
+    epubcheck(표준 검사)는 java와 jar를 받았을 때 돌린다. 못 받았으면 '건너뜀'으로 적는다."""
     results = []
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
@@ -597,16 +620,10 @@ def check_epub(path, sections, java=None, epubcheck_jar=None):
     return results
 
 
-def find_java(java=None):
-    if java and os.path.isfile(java):
-        return java
-    return shutil.which("java")
-
-
 def run_epubcheck(path, java=None, jar=None):
-    java = find_java(java)
-    if not (jar and os.path.isfile(jar) and java):
-        return ("epubcheck", True, "건너뜀(설정에서 epubcheck.jar 위치를 정하면 검사합니다)")
+    """W3C epubcheck로 EPUB 표준 검사. java·jar는 core.epubcheck_tool.prepare_epubcheck()가 구해 준다."""
+    if not (java and os.path.isfile(java) and jar and os.path.isfile(jar)):
+        return ("epubcheck", True, "건너뜀(검사 도구를 준비하지 못함)")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         done = subprocess.run([java, "-Duser.language=en", "-jar", jar, "--locale", "en", path], capture_output=True,

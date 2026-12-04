@@ -175,7 +175,7 @@ class NewBookDialog(MetadataDialog):
 
 
 class SettingsDialog(QDialog):
-    """설정: 원고 생성 모델, 동시에 처리할 편수, (선택) epubcheck 검사용 java·jar 위치."""
+    """설정: 원고 생성 모델, 동시에 처리할 편수. (EPUB 표준 검사 도구는 프로그램이 알아서 받는다)"""
 
     def __init__(self, parent=None, path=None):
         super().__init__(parent)
@@ -191,18 +191,11 @@ class SettingsDialog(QDialog):
         self.concurrency_box = QSpinBox(minimum=MIN_CONCURRENCY, maximum=MAX_CONCURRENCY, value=values["concurrency"])
         self.concurrency_box.setSuffix("편")
 
-        # 2. EPUB 검사(선택)
-        self.java_edit = QLineEdit(values["java_path"], placeholderText="비워 두면 PATH의 java 사용")
-        self.jar_edit = QLineEdit(values["epubcheck_jar"], placeholderText="비워 두면 epubcheck 검사를 건너뜀")
-
         form = QFormLayout()
         form.addRow(QLabel("<b>원고 생성</b>"))
         form.addRow("모델", self.model_box)
         form.addRow("동시에 처리", self.concurrency_box)
         form.addRow(QLabel('<span style="color:#7a8089;">원고 작성과 검수에 여기서 고른 모델을 씁니다.</span>'))
-        form.addRow(QLabel("<b>EPUB 검사 (선택)</b>"))
-        form.addRow("java", self.path_row(self.java_edit, "java 실행 파일", "java (java.exe java)"))
-        form.addRow("epubcheck.jar", self.path_row(self.jar_edit, "epubcheck.jar", "jar 파일 (*.jar)"))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("저장")
@@ -212,24 +205,10 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
-        self.resize(560, 0)
-
-    def path_row(self, edit, title, pattern):
-        row = QHBoxLayout()
-        row.addWidget(edit)
-        pick = QPushButton("찾기")
-        pick.clicked.connect(lambda: self.pick_file(edit, title, pattern))
-        row.addWidget(pick)
-        return row
-
-    def pick_file(self, edit, title, pattern):
-        path, _ = QFileDialog.getOpenFileName(self, title, "", pattern)
-        if path:
-            edit.setText(path)
+        self.resize(460, 0)
 
     def values(self):
-        return {"model": self.model_box.currentData(), "concurrency": self.concurrency_box.value(),
-                "java_path": self.java_edit.text().strip(), "epubcheck_jar": self.jar_edit.text().strip()}
+        return {"model": self.model_box.currentData(), "concurrency": self.concurrency_box.value()}
 
     def save(self):
         try:

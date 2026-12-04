@@ -9,7 +9,7 @@
 """
 import os
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QMainWindow, QMessageBox, QPlainTextEdit, QSplitter, QPushButton, QToolButton,
@@ -21,6 +21,7 @@ from core.book import now_text
 from app.video_fetcher import VideoFetcher
 from core.cover import book_contents, generate_cover, read_or_generate_cover
 from core.epub_builder import BuildError, build_epub, check_epub
+from core.epubcheck_tool import prepare_epubcheck
 from core.settings import MODELS, load_settings
 from core.youtube import find_youtube_urls, format_duration
 
@@ -59,7 +60,7 @@ QToolButton#helpButton:hover { background: #eef3fb; border-color: #4a8df8; color
 
 
 class HelpBubble(QFrame):
-    """? 버튼 아래에 뜨는 말풍선. 바깥을 누르면 닫힌다."""
+    """? 버튼 위에 뜨는 말풍선. 바깥을 누르면 닫힌다."""
 
     def __init__(self, html_text, parent=None):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
@@ -73,9 +74,14 @@ class HelpBubble(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.addWidget(label)
 
-    def show_under(self, widget):
+    def show_above(self, widget):
+        """버튼 바로 위에 띄운다. 화면 위쪽을 넘으면 화면 안으로 내린다."""
         self.adjustSize()
-        self.move(widget.mapToGlobal(QPoint(0, widget.height() + 6)))
+        top_left = widget.mapToGlobal(QPoint(0, -self.height() - 6))
+        screen = widget.screen().availableGeometry()
+        top_left.setY(max(screen.top(), top_left.y()))
+        top_left.setX(min(max(screen.left(), top_left.x()), screen.right() - self.width()))
+        self.move(top_left)
         self.show()
 
 
@@ -584,7 +590,7 @@ class BookWindow(QMainWindow):
     # ---------------------------------------------------------------- 도움말·표지·EPUB
     def show_status_help(self):
         self.help_bubble = HelpBubble(status_help_html(), self)
-        self.help_bubble.show_under(self.help_button)
+        self.help_bubble.show_above(self.help_button)
 
     def make_cover(self):
         """지금 목차로 표지를 그려 미리 보여 주고, [사용]을 누르면 책 표지로 저장한다."""
@@ -620,9 +626,15 @@ class BookWindow(QMainWindow):
         if generated:
             self.cover_changed.emit(self.book.book_id)
 
-        # 2. 검사한다
-        settings = load_settings()
-        checks = check_epub(result["path"], result["sections"], settings["java_path"], settings["epubcheck_jar"])
+        # 2. 검사는 뒤에서 한다(처음 한 번은 표준 검사 도구를 받느라 시간이 걸린다)
+        self.log("EPUB을 만들었습니다. 검사하는 중…")
+        self.epub_button.setEnabled(False)
+        self.check_worker = EpubCheckWorker(result, self)
+        self.check_worker.progress.connect(self.log)
+        self.check_worker.checked.connect(self.on_epub_checked)
+        self.check_worker.start()
+
+    def on_epub_checked(self, result, checks):
         failed = [c for c in checks if not c[1]]
         lines = ["%s %s: %s" % ("✔" if ok else "✘", name, detail.splitlines()[0] if detail else "")
                  for name, ok, detail in checks]
@@ -642,6 +654,7 @@ class BookWindow(QMainWindow):
                           QMessageBox.Ok, self)
         view = box.addButton("EPUB 보기", QMessageBox.ActionRole)
         box.exec()
+        self.check_worker = None
         self.update_buttons()
         if box.clickedButton() is view:
             self.view_epub()
@@ -694,3 +707,20 @@ class CoverPreviewDialog(QDialog):
         layout.addWidget(picture, alignment=Qt.AlignCenter)
         layout.addWidget(QLabel(note))
         layout.addWidget(buttons)
+
+
+class EpubCheckWorker(QThread):
+    """만든 EPUB을 뒤에서 검사한다. 표준 검사 도구(epubcheck·Java)가 없으면 처음 한 번 받는다."""
+    progress = Signal(str)
+    checked = Signal(object, object)       # (만들기 결과, [(항목, 통과, 설명)])
+
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.result = result
+
+    def run(self):
+        java, jar, note = prepare_epubcheck(self.progress.emit)
+        checks = check_epub(self.result["path"], self.result["sections"], java, jar)
+        if note:                                   # 받기에 실패했으면 이유를 표준 검사 줄에 붙인다
+            checks = [(n, ok, "%s (%s)" % (d, note) if n == "epubcheck" else d) for n, ok, d in checks]
+        self.checked.emit(self.result, checks)

@@ -1,4 +1,4 @@
-"""프로그램 설정(settings.json, yt2bk 폴더 안). 원고 생성 모델, 동시에 처리할 편수, epubcheck 위치.
+"""프로그램 설정(settings.json, yt2bk 폴더 안). 원고 생성 모델, 동시에 처리할 편수.
 
 모델 목록은 Claude가 지금 제공하는 모델이다. claude -p를 실행할 때 --model로 넘기므로,
 계정의 기본 모델 설정과 상관없이 여기서 고른 모델로 원고를 쓴다.
@@ -16,7 +16,7 @@ MODELS = [
     ("claude-sonnet-5-5", "Claude Sonnet 5.5 — 빠르고 사용량이 적음"),
     ("claude-haiku-5-5", "Claude Haiku 5.5 — 가장 빠르고 가벼움"),
 ]
-DEFAULTS = {"model": "claude-opus-5-5", "concurrency": 2, "java_path": "", "epubcheck_jar": ""}
+DEFAULTS = {"model": "claude-opus-5-5", "concurrency": 2}
 MIN_CONCURRENCY, MAX_CONCURRENCY = 1, 4
 
 

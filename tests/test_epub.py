@@ -63,9 +63,16 @@ def test_structure_and_checks(tmp_path):
         nav = z.read("OEBPS/nav.xhtml").decode()
         assert z.namelist()[0] == "mimetype"
         assert "<dc:creator>저자</dc:creator>" in opf and "<dc:publisher>출판사</dc:publisher>" in opf
-        # 읽는 순서: 표지 → 출처와 알림 → 제목 → 장 → 그 장의 절 → 장 밖 절 (목차 페이지는 없음)
+        # 읽는 순서: 표지 → 출처와 알림 → 제목 → 목차 → 장 → 그 장의 절 → 장 밖 절
         spine = [line.split('"')[1] for line in opf.splitlines() if "<itemref" in line]
-        assert spine == ["cover", "credits", "titlepage", "chap01", "sec001", "sec002", "sec003"]
+        assert spine == ["cover", "credits", "titlepage", "contents", "chap01", "sec001", "sec002", "sec003"]
+        # 원 영상 주소는 출처 페이지에 늘어놓지 않고, 목차 페이지에 '원 영상' 링크로만 단다
+        credits = z.read("OEBPS/credits.xhtml").decode()
+        contents = z.read("OEBPS/contents.xhtml").decode()
+        assert "youtu.be" not in credits and "목차에 '원 영상' 링크" in credits
+        assert '<a class="source" href="https://youtu.be/AAAAAAAAAAA">원 영상</a>' in contents
+        assert ">https://" not in contents                    # 주소가 글자로 드러나지 않는다
+        assert contents.index("제1장 : 시작") < contents.index("절 A") < contents.index("절 C")
         assert nav.index("제1장 : 시작") < nav.index("절 A") < nav.index("절 B") < nav.index("절 C")
         assert "<table>" in z.read("OEBPS/sec001.xhtml").decode()
     assert all(ok for _name, ok, _detail in check_epub(result["path"], result["sections"]))   # 작성 메모 제외 포함

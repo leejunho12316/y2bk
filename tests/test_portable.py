@@ -47,3 +47,14 @@ def test_settings_fall_back_to_defaults(tmp_path):
     assert values["model"] == DEFAULTS["model"] and values["concurrency"] == 4
     save_settings({"model": MODELS[2][0], "concurrency": 3}, path)
     assert load_settings(path)["model"] == MODELS[2][0]
+
+
+def test_java_found_from_java_home(monkeypatch, tmp_path):
+    # PATH에 java가 없어도 JAVA_HOME이나 흔한 설치 위치에서 찾는다(못 찾으면 처음 한 번 받는다)
+    import core.epubcheck_tool as tool
+    java = tmp_path / "jdk" / "bin" / tool.JAVA_EXE
+    java.parent.mkdir(parents=True)
+    java.write_text("")
+    monkeypatch.setattr(tool.shutil, "which", lambda name: None)
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
+    assert tool.find_java(str(tmp_path / "tools")) == str(java)
