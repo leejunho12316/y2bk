@@ -1,0 +1,5 @@
+PySide6>=6.12
+Pillow>=11
+pytest>=8
+yt-dlp>=2026.11
+youtube-transcript-api>=1.2

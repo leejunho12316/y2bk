@@ -1,0 +1,5 @@
+# 가상환경과 사용자 책 데이터(개인 작업물)는 올리지 않는다
+.venv/
+library/
+__pycache__/
+settings.json
