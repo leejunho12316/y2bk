@@ -51,3 +51,26 @@ def test_add_and_remove_videos(tmp_path):
     book.remove_videos(["b" * 11, "c" * 11])
     assert book.toc == [{"type": "video", "id": "a" * 11}, {"type": "chapter", "title": "1장", "videos": []}]
     assert set(book.videos) == {"a" * 11}
+
+
+# ---------------------------------------------------------------- 영상 페이지에서 정보 꺼내기(인터넷 없이)
+def test_page_info_is_read_from_player_response():
+    import json
+    from core.youtube import entry_from_player_response, player_response_from_page
+    data = {"playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "zvYS5XtKD_c", "title": "장생! {괄호} \"따옴표\"", "author": "목요일사주",
+                             "lengthSeconds": "853"}}
+    html = "<script>var ytInitialPlayerResponse = %s;var meta = {};</script>" % json.dumps(data, ensure_ascii=False)
+    entry = entry_from_player_response(player_response_from_page(html), "zvYS5XtKD_c")
+    assert entry == {"id": "zvYS5XtKD_c", "title": "장생! {괄호} \"따옴표\"", "channel": "목요일사주",
+                     "duration": 853, "url": "https://www.youtube.com/watch?v=zvYS5XtKD_c"}
+
+
+def test_page_without_info_falls_back_and_unavailable_is_reported():
+    from core.youtube import VideoUnavailable, entry_from_player_response, player_response_from_page
+    assert player_response_from_page("<html>모양이 바뀐 페이지</html>") is None          # → yt-dlp로 다시
+    try:
+        entry_from_player_response({"playabilityStatus": {"status": "ERROR", "reason": "삭제된 영상"}}, "AAAAAAAAAAA")
+        assert False
+    except VideoUnavailable as error:
+        assert "삭제" in str(error)

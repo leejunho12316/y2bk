@@ -7,13 +7,16 @@ import os
 
 from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QAction, QColor, QKeySequence, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap, QTextLayout
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListView, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QProgressDialog, QHBoxLayout, QLabel, QListView, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolBar, QVBoxLayout, QWidget)
 
 from app.book_window import BookWindow
 from app.dialogs import KEEP_COVER, MetadataDialog, NewBookDialog, SettingsDialog
-from core.cover import make_no_cover_image, remove_cover, set_cover
+from app.epub_tasks import EpubCheckWorker, latest_epub, unfinished_videos
+from core.book import Book
+from core.cover import make_no_cover_image, read_or_generate_cover, remove_cover, set_cover
+from core.epub_builder import BuildError, build_epub
 
 COVER_ICON = QSize(150, 225)        # 격자에 보이는 표지 크기(2:3)
 GRID_CELL = QSize(178, 316)         # 표지 + 제목 두 줄 + 저자 한 줄이 들어가는 칸
@@ -30,6 +33,17 @@ QToolBar QToolButton:hover { background: #f0f3f6; }
 QToolBar QToolButton:disabled { color: #b5bac1; border-color: #eceef1; }
 QListWidget { background: #ffffff; border: none; padding: 16px; font-size: 13px; color: #222; }
 """
+
+
+def resized_font(font, step):
+    """글꼴을 한 단계(step: +1 크게, -1 작게) 바꾼 새 글꼴.
+    화면 스타일에서 글자 크기를 픽셀로 정하면 포인트 크기를 -1(모름)로 주므로, 그때는 픽셀로 바꾼다."""
+    resized = QFont(font)
+    if font.pointSizeF() > 0:
+        resized.setPointSizeF(font.pointSizeF() + 0.5 * step)
+    elif font.pixelSize() > 0:
+        resized.setPixelSize(max(1, font.pixelSize() + step))
+    return resized
 
 
 def elided_lines(text, font, width, max_lines):
@@ -95,8 +109,7 @@ class BookCardDelegate(QStyledItemDelegate):
         # 3. 제목(최대 두 줄)과 저자(한 줄, 회색)
         text_x, text_w = cell.x() + 10, cell.width() - 20
         text_y = cell.y() + 8 + COVER_ICON.height() + 10
-        title_font = QFont(option.font)
-        title_font.setPointSizeF(option.font.pointSizeF() + 0.5)
+        title_font = resized_font(option.font, 1)
         title_font.setBold(True)
         line_h = QFontMetrics(title_font).height()
         painter.setFont(title_font)
@@ -104,8 +117,7 @@ class BookCardDelegate(QStyledItemDelegate):
         title_lines = elided_lines(index.data(Qt.DisplayRole), title_font, text_w, 2)
         for i, line in enumerate(title_lines):
             painter.drawText(QRect(text_x, text_y + i * line_h, text_w, line_h), Qt.AlignLeft | Qt.AlignVCenter, line)
-        author_font = QFont(option.font)
-        author_font.setPointSizeF(option.font.pointSizeF() - 0.5)
+        author_font = resized_font(option.font, -1)
         painter.setFont(author_font)
         painter.setPen(QColor("#8a9099"))
         author = QFontMetrics(author_font).elidedText(index.data(AUTHOR_ROLE), Qt.ElideRight, text_w)
@@ -227,6 +239,8 @@ class MainWindow(QMainWindow):
         if not os.path.exists(self.no_cover_path):
             make_no_cover_image(self.no_cover_path)
         self.open_windows = {}      # 책 ID → 열려 있는 작업 창
+        self.check_worker = None    # EPUB을 검사하는 중이면 그 일꾼
+        self.epub_progress = None   # EPUB을 만드는 동안 띄우는 로딩 창
 
         self.setWindowTitle("yt2bk — 유튜브 영상으로 책 만들기")
         self.setStyleSheet(STYLE)
@@ -247,6 +261,11 @@ class MainWindow(QMainWindow):
         self.meta_action = QAction("메타데이터 수정", self, triggered=self.edit_selected_metadata)
         for action in (self.new_action, self.edit_action, self.delete_action, self.meta_action):
             bar.addAction(action)
+        bar.addSeparator()
+        self.epub_action = QAction("EPUB 만들기", self, triggered=self.make_epub)
+        self.view_action = QAction("EPUB 보기", self, triggered=self.view_epub)
+        bar.addAction(self.epub_action)
+        bar.addAction(self.view_action)
 
         # 키보드: Enter 편집, Ctrl+Enter 메타데이터 수정, Del 삭제 (Enter는 큰 엔터와 숫자판 엔터 둘 다)
         self.edit_action.setShortcuts([QKeySequence(Qt.Key_Return), QKeySequence(Qt.Key_Enter)])
@@ -311,6 +330,9 @@ class MainWindow(QMainWindow):
         self.edit_action.setEnabled(count > 0)
         self.delete_action.setEnabled(count > 0)
         self.meta_action.setEnabled(count == 1)
+        book = self.selected_book()
+        self.epub_action.setEnabled(book is not None and self.check_worker is None)
+        self.view_action.setEnabled(book is not None and latest_epub(self.working_book(book)) is not None)
         if count > 1:
             self.statusBar().showMessage("%d권 선택" % count)
         elif self.books:
@@ -394,6 +416,111 @@ class MainWindow(QMainWindow):
         book.save()
         self.apply_cover_choice(book, dialog.cover_choice)
         self.reload_books(select_id=book.book_id)
+
+    # ---------------------------------------------------------------- EPUB
+    def working_book(self, book):
+        """작업 창이 열려 있으면 그 창의 책(가장 최근 상태)을, 아니면 파일에서 새로 읽은 책을 쓴다."""
+        window = self.open_windows.get(book.book_id)
+        return window.book if window is not None else Book.load(book.folder)
+
+    def make_epub(self):
+        """선택한 책의 EPUB을 만든다(코드로만). 원고가 다 끝나지 않았으면 먼저 알리고 만든다."""
+        # 1. 원고를 만드는 중이면 끝난 뒤에 하게 한다
+        selected = self.selected_book()
+        if selected is None:
+            return
+        window = self.open_windows.get(selected.book_id)
+        if window is not None and window.is_running():
+            QMessageBox.information(self, "EPUB 만들기", "이 책의 원고를 만드는 중입니다. 끝난 뒤에 다시 누르세요.")
+            return
+        book = self.working_book(selected)
+
+        # 2. 원고가 완료되지 않은 영상이 있으면 경고하고, 확인하면 원고가 있는 절만으로 만든다
+        unfinished = unfinished_videos(book)
+        if unfinished:
+            names = "\n".join("· %s (%s)" % (title[:40], status) for _vid, title, status in unfinished[:8])
+            more = "\n· …" if len(unfinished) > 8 else ""
+            answer = QMessageBox.warning(
+                self, "EPUB 만들기", "원고가 완료되지 않은 영상이 %d편 있습니다.\n\n%s%s\n\n"
+                "원고가 없는 영상은 빼고 EPUB을 만듭니다. 계속할까요?" % (len(unfinished), names, more),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if answer != QMessageBox.Yes:
+                return
+
+        # 3. 로딩 창을 띄우고 만든다(검사까지 끝나면 닫는다)
+        self.show_epub_progress("EPUB을 만드는 중…")
+        try:
+            cover, generated = read_or_generate_cover(book)
+            result = build_epub(book, cover)
+        except (BuildError, OSError) as error:
+            self.close_epub_progress()
+            QMessageBox.warning(self, "EPUB 만들기", str(error))
+            return
+        book.meta["epub"]["path"] = result["path"]
+        book.save()
+        if generated:
+            self.reload_books(select_id=book.book_id)
+
+        # 4. 검사는 뒤에서 한다(처음 한 번은 표준 검사 도구를 받느라 시간이 걸린다)
+        self.show_epub_progress("EPUB을 만들었습니다. 검사하는 중…")
+        self.check_worker = EpubCheckWorker(result, self)
+        self.check_worker.progress.connect(self.show_epub_progress)
+        self.check_worker.checked.connect(lambda r, c, b=book: self.on_epub_checked(b, r, c))
+        self.check_worker.start()
+        self.update_buttons()
+
+    def on_epub_checked(self, book, result, checks):
+        """검사 결과를 알린다. [EPUB 보기]로 바로 열 수 있다."""
+        failed = [c for c in checks if not c[1]]
+        lines = ["%s %s: %s" % ("✔" if ok else "✘", name, detail.splitlines()[0] if detail else "")
+                 for name, ok, detail in checks]
+        summary = ("「%s」\n장 %d개, 절 %d편으로 만들었습니다.%s\n\n%s\n\n%s" % (
+            book.title, len(result["chapters"]), len(result["sections"]),
+            "\n원고가 없어 뺀 영상: %d편" % len(result["skipped"]) if result["skipped"] else "",
+            "\n".join(lines), result["path"]))
+        self.close_epub_progress()
+        self.check_worker = None
+        self.update_buttons()
+        self.statusBar().showMessage("EPUB 만들기 끝: %s" % os.path.basename(result["path"]), 8000)
+        box = QMessageBox(QMessageBox.Warning if failed else QMessageBox.Information, "EPUB 만들기", summary,
+                          QMessageBox.Ok, self)
+        view = box.addButton("EPUB 보기", QMessageBox.ActionRole)
+        box.exec()
+        if box.clickedButton() is view:
+            self.open_viewer(result["path"])
+
+    def show_epub_progress(self, text):
+        """로딩 창(끝을 모르는 진행 막대)을 띄우거나, 이미 떠 있으면 글만 바꾼다. 다 될 때까지 닫을 수 없다."""
+        if self.epub_progress is None:
+            dialog = QProgressDialog(text, None, 0, 0, self)
+            dialog.setWindowTitle("EPUB 만들기")
+            dialog.setWindowModality(Qt.WindowModal)
+            dialog.setWindowFlag(Qt.WindowCloseButtonHint, False)
+            dialog.setMinimumDuration(0)
+            dialog.setMinimumWidth(380)
+            dialog.show()
+            self.epub_progress = dialog
+        self.epub_progress.setLabelText(text)
+        QApplication.processEvents()        # 만드는 동안 화면이 멈춰 있어도 창이 먼저 그려지게
+
+    def close_epub_progress(self):
+        if self.epub_progress is not None:
+            self.epub_progress.close()
+            self.epub_progress.deleteLater()
+            self.epub_progress = None
+
+    def view_epub(self):
+        book = self.selected_book()
+        path = latest_epub(book) if book else None
+        if not path:
+            QMessageBox.information(self, "EPUB 보기", "아직 만든 EPUB이 없습니다. 먼저 [EPUB 만들기]를 누르세요.")
+            return
+        self.open_viewer(path)
+
+    def open_viewer(self, path):
+        from app.viewer import EpubViewer
+        self.viewer = EpubViewer(path)
+        self.viewer.show()
 
     def open_trash(self):
         """휴지통 창을 연다. 복원하거나 영구 삭제했으면 메인 격자를 다시 그린다."""

@@ -4,13 +4,15 @@
     - 영상을 끌어서 위아래로 옮기면 책에 실리는 순서가 바뀐다
     - [장 추가]로 장을 만들고, 영상을 장 위에 놓으면 그 장에 들어간다(장 밖으로 꺼낼 수도 있다)
     - 장 이름은 더블 클릭(또는 F2)으로 고친다
+    - [원고 폴더]: 작성된 원고(md 파일)가 있는 drafts 폴더를 탐색기로 연다
     - [영상 추가] 또는 브라우저에서 유튜브 링크를 끌어다 놓아 영상을 넣는다
     - [선택 삭제]: 영상은 책에서 빼고, 장은 지우되 안의 영상은 그 자리에 남긴다
+    - 영상 줄 오른쪽 [원고 생성]으로 그 영상 한 편의 원고를 만든다(끝난 영상은 [다시 만들기])
 """
 import os
 
-from PySide6.QtCore import QPoint, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QFont, QPixmap
+from PySide6.QtCore import QPoint, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QMainWindow, QMessageBox, QPlainTextEdit, QSplitter, QPushButton, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -18,16 +20,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFr
 from app.dialogs import AddUrlsDialog
 from app.pipeline_runner import PipelineRunner
 from core.book import now_text
+from core.pipeline import VideoPaths
 from app.video_fetcher import VideoFetcher
-from core.cover import book_contents, generate_cover, read_or_generate_cover
-from core.epub_builder import BuildError, build_epub, check_epub
-from core.epubcheck_tool import prepare_epubcheck
+from core.cover import book_contents, generate_cover
 from core.settings import MODELS, load_settings
 from core.youtube import find_youtube_urls, format_duration
 
 KIND_ROLE = Qt.UserRole          # "chapter" 또는 "video"
 VIDEO_ID_ROLE = Qt.UserRole + 1
 STATUS_COLUMN = 2
+DRAFT_COLUMN = 3                 # 줄마다 [원고 생성] 버튼
 # 상태별 글자색: 진행 중은 파랑, 완료는 초록, 보류는 빨강, 대기는 회색
 STATUS_COLORS = {"대기": "#9aa0a8", "대본": "#2f6fdc", "원고": "#2f6fdc", "검수": "#2f6fdc", "확인": "#2f6fdc",
                  "완료": "#1f8a4c", "보류": "#c9372c"}
@@ -40,7 +42,7 @@ STATUS_HELP = [("대기", "아직 시작하지 않았거나 차례를 기다리�
                ("확인", "검수에서 고친 내용이 원고에 들어갔는지 프로그램이 확인하는 중"),
                ("완료", "원고가 끝났습니다. EPUB에 이 절이 들어갑니다"),
                ("보류", "멈췄습니다. 상태에 마우스를 올리면 사유가 보입니다. "
-                        "[원고 만들기]를 다시 누르면 멈춘 단계부터 이어서 합니다")]
+                        "줄의 [원고 생성]을 다시 누르면 멈춘 단계부터 이어서 합니다")]
 
 STYLE = """
 QMainWindow, QWidget#panel { background: #ffffff; }
@@ -55,6 +57,10 @@ QTreeWidget::item:selected { background: #e8f1fe; color: #111; }
 QTreeWidget[dropping="true"] { border: 2px dashed #4a8df8; background: #f5f9ff; }
 QToolButton#helpButton { border: 1px solid #c3c8cf; border-radius: 10px; background: #ffffff; color: #5f6670;
                          font-weight: bold; min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; }
+QToolButton#draftButton { padding: 2px 8px; border: 1px solid #d5d9de; border-radius: 5px; background: #fafbfc;
+                          color: #2b3038; }
+QToolButton#draftButton:hover { background: #eef3fb; border-color: #4a8df8; color: #2f6fdc; }
+QToolButton#draftButton:disabled { color: #9aa0a8; border-color: #eceef1; background: #ffffff; }
 QToolButton#helpButton:hover { background: #eef3fb; border-color: #4a8df8; color: #2f6fdc; }
 """
 
@@ -89,9 +95,7 @@ def status_help_html():
     rows = "".join('<tr><td style="padding:3px 10px 3px 0; color:%s; white-space:nowrap;"><b>%s</b></td>'
                    '<td style="padding:3px 0;">%s</td></tr>' % (STATUS_COLORS[name], name, text)
                    for name, text in STATUS_HELP)
-    return ('<b>절 상태</b><table style="margin-top:6px;">%s</table>'
-            '<p style="color:#6b717a; margin-top:8px;">[원고 만들기]는 고른 영상이 있으면 그 영상만, '
-            '없으면 완료되지 않은 영상 전부를 처리합니다.</p>' % rows)
+    return '<b>절 상태</b><table style="margin-top:6px;">%s</table>' % rows
 
 
 def youtube_text_from_mime(mime):
@@ -115,12 +119,14 @@ class TocTree(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setColumnCount(3)        # 제목 | 채널 · 길이 | 상태
+        self.setColumnCount(4)        # 제목 | 채널 · 길이 | 상태 | [원고 생성]
         self.setHeaderHidden(True)
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.header().setSectionResizeMode(STATUS_COLUMN, QHeaderView.ResizeToContents)
+        self.header().setSectionResizeMode(DRAFT_COLUMN, QHeaderView.Fixed)
+        self.header().resizeSection(DRAFT_COLUMN, 96)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDrop)        # 안에서 옮기기 + 브라우저에서 놓기
         self.setDefaultDropAction(Qt.MoveAction)
@@ -245,7 +251,9 @@ class BookWindow(QMainWindow):
         super().__init__(parent)
         self.book = book
         self.fetchers = []      # 진행 중인 가져오기(창을 닫을 때 멈춘다)
-        self.runner = None      # 진행 중인 원고 만들기
+        self.pending = []       # 정보를 받는 중인 주소 [(종류, ID)]. 목록 맨 끝에 '불러오는 중' 줄로 보인다
+        self.runners = {}       # 원고를 만드는 중인 영상: {영상ID: PipelineRunner}
+        self.waiting = []       # 동시 실행 수가 차서 차례를 기다리는 영상ID
         self.filling = False    # 목록을 다시 그리는 중에는 이름 바뀜 알림을 무시한다
         self.setWindowTitle("책 작업 — %s" % book.title)
         self.setStyleSheet(STYLE)
@@ -264,7 +272,7 @@ class BookWindow(QMainWindow):
         self.chapter_button = QPushButton("장 추가", clicked=self.add_chapter)
         self.remove_button = QPushButton("선택 삭제", clicked=self.remove_selected)
         self.tree = TocTree()
-        self.tree.order_changed.connect(self.save_tree)
+        self.tree.order_changed.connect(self.on_order_changed)
         self.tree.urls_dropped.connect(self.add_from_text)
         self.tree.itemChanged.connect(self.on_item_renamed)
         self.tree.itemSelectionChanged.connect(self.update_buttons)
@@ -274,8 +282,7 @@ class BookWindow(QMainWindow):
         buttons.addStretch()
         for button in (self.add_button, self.chapter_button, self.remove_button):
             buttons.addWidget(button)
-        # 아래: 원고 만들기 버튼과 진행 기록
-        self.make_button = QPushButton("원고 만들기", clicked=self.start_pipeline)
+        # 아래: 중지·표지 버튼과 진행 기록
         self.stop_button = QPushButton("중지", clicked=self.stop_pipeline)
         self.stop_button.setEnabled(False)
         self.help_button = QToolButton(objectName="helpButton", text="?")
@@ -283,16 +290,15 @@ class BookWindow(QMainWindow):
         self.help_button.setCursor(Qt.PointingHandCursor)
         self.help_button.clicked.connect(self.show_status_help)
         self.cover_button = QPushButton("표지 생성", clicked=self.make_cover)
-        self.epub_button = QPushButton("EPUB 만들기", clicked=self.make_epub)
-        self.view_button = QPushButton("EPUB 보기", clicked=self.view_epub)
+        self.drafts_button = QPushButton("원고 폴더", clicked=self.open_drafts_folder)
+        self.drafts_button.setToolTip("작성된 원고(md 파일)가 있는 drafts 폴더를 엽니다")
         run_bar = QHBoxLayout()
         run_bar.addWidget(QLabel("상태 설명", objectName="dropHint"))
         run_bar.addWidget(self.help_button)
         run_bar.addStretch()
-        for button in (self.make_button, self.stop_button, self.cover_button, self.epub_button, self.view_button):
+        for button in (self.stop_button, self.drafts_button, self.cover_button):
             run_bar.addWidget(button)
         self.log_view = QPlainTextEdit(readOnly=True)
-        self.log_view.setPlaceholderText("진행 기록")
         self.log_view.setMaximumBlockCount(2000)
 
         top = QWidget()
@@ -314,13 +320,25 @@ class BookWindow(QMainWindow):
         """영상 한 줄: 제목 | 채널 · 길이. 이름은 고칠 수 없고, 안에 무엇도 넣을 수 없다."""
         info = self.book.videos.get(video_id, {})
         detail = " · ".join(x for x in (info.get("channel"), format_duration(info.get("duration"))) if x)
-        item = QTreeWidgetItem([info.get("title", video_id), detail, ""])
+        item = QTreeWidgetItem([info.get("title", video_id), detail, "", ""])
         item.setData(0, KIND_ROLE, "video")
         item.setData(0, VIDEO_ID_ROLE, video_id)
         item.setToolTip(0, "%s\n%s" % (info.get("title", video_id), info.get("url", "")))
         item.setForeground(1, Qt.gray)
         self.show_status(item, info.get("status", "대기"), info.get("note", ""))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+        return item
+
+    def pending_item(self, kind, item_id):
+        """정보를 받는 중인 주소 한 줄(흐린 글자). 고르거나 옮길 수 없고, 책에는 저장되지 않는다."""
+        what = "재생목록" if kind == "playlist" else "영상"
+        item = QTreeWidgetItem(["불러오는 중… (%s %s)" % (what, item_id), "", "", ""])
+        item.setData(0, KIND_ROLE, "pending")
+        font = QFont(self.tree.font())
+        font.setItalic(True)
+        item.setFont(0, font)
+        item.setForeground(0, QColor("#9aa0a8"))
+        item.setFlags(Qt.ItemIsEnabled)
         return item
 
     def chapter_item(self, title, expanded=True):
@@ -353,20 +371,61 @@ class BookWindow(QMainWindow):
                 chapter.setExpanded(entry["title"] not in collapsed)
             else:
                 self.tree.addTopLevelItem(self.video_item(entry["id"]))
+        for kind, item_id in self.pending:
+            self.tree.addTopLevelItem(self.pending_item(kind, item_id))
         self.filling = False
+        self.attach_row_buttons()
         self.update_counts()
         self.update_buttons()
+
+    def video_items(self):
+        """목록의 영상 줄 전부(화면 순서)."""
+        items = []
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for item in [top] + [top.child(j) for j in range(top.childCount())]:
+                if item.data(0, KIND_ROLE) == "video":
+                    items.append(item)
+        return items
+
+    def attach_row_buttons(self):
+        """영상 줄마다 오른쪽에 [원고 생성] 버튼을 붙인다(목록을 다시 그리거나 끌어 옮긴 뒤마다)."""
+        for item in self.video_items():
+            video_id = item.data(0, VIDEO_ID_ROLE)
+            button = QToolButton(objectName="draftButton")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _=False, vid=video_id: self.on_draft_button(vid))
+            self.tree.setItemWidget(item, DRAFT_COLUMN, button)
+            self.update_row_button(item)
+
+    def update_row_button(self, item):
+        """상태에 맞게 줄 버튼 글자를 바꾼다: 원고 생성 / 대기 중 / 진행 중 / 다시 만들기."""
+        button = self.tree.itemWidget(item, DRAFT_COLUMN)
+        if button is None:
+            return
+        video_id = item.data(0, VIDEO_ID_ROLE)
+        if video_id in self.runners:
+            text, enabled, tip = "진행 중", False, "원고를 만드는 중입니다"
+        elif video_id in self.waiting:
+            text, enabled, tip = "대기 중", False, "앞 영상이 끝나면 시작합니다"
+        elif self.book.videos.get(video_id, {}).get("status") == "완료":
+            text, enabled, tip = "다시 만들기", True, "원고와 검수 기록을 지우고 처음부터 다시 씁니다"
+        else:
+            text, enabled, tip = "원고 생성", True, "이 영상 한 편의 원고를 만듭니다(멈춘 단계가 있으면 거기부터)"
+        button.setText(text)
+        button.setEnabled(enabled)
+        button.setToolTip(tip)
 
     def update_counts(self):
         """아래 상태 줄의 장·영상 수를 맞춘다."""
         self.statusBar().showMessage("장 %d개 · 영상 %d편" % (len(self.book.chapters()), self.book.video_count()))
 
-    @staticmethod
-    def show_status(item, status, note):
-        """영상 줄 오른쪽에 상태를 색으로 보이고, 마우스를 올리면 사유가 보이게 한다."""
+    def show_status(self, item, status, note):
+        """영상 줄 오른쪽에 상태를 색으로 보이고, 마우스를 올리면 사유가 보이게 한다. 줄 버튼도 맞춘다."""
         item.setText(STATUS_COLUMN, status)
         item.setForeground(STATUS_COLUMN, QColor(STATUS_COLORS.get(status, "#555")))
         item.setToolTip(STATUS_COLUMN, note or status)
+        self.update_row_button(item)
 
     def find_video_item(self, video_id):
         for i in range(self.tree.topLevelItemCount()):
@@ -376,14 +435,14 @@ class BookWindow(QMainWindow):
                     return item
         return None
 
+    def is_running(self):
+        return bool(self.runners or self.waiting)
+
     def update_buttons(self):
-        running = self.runner is not None and self.runner.is_running()
+        running = self.is_running()
         self.remove_button.setEnabled(bool(self.tree.selectedItems()) and not running)
-        self.make_button.setEnabled(not running)
         self.stop_button.setEnabled(running)
         self.cover_button.setEnabled(not running)
-        self.epub_button.setEnabled(not running)
-        self.view_button.setEnabled(self.latest_epub() is not None)
 
     # ---------------------------------------------------------------- 목록 → book.toc 저장
     def toc_from_tree(self):
@@ -393,7 +452,7 @@ class BookWindow(QMainWindow):
             if item.data(0, KIND_ROLE) == "chapter":
                 videos = [item.child(j).data(0, VIDEO_ID_ROLE) for j in range(item.childCount())]
                 toc.append({"type": "chapter", "title": item.text(0), "videos": videos})
-            else:
+            elif item.data(0, KIND_ROLE) == "video":
                 toc.append({"type": "video", "id": item.data(0, VIDEO_ID_ROLE)})
         return toc
 
@@ -401,6 +460,11 @@ class BookWindow(QMainWindow):
         self.book.toc = self.toc_from_tree()
         self.book.save()
         self.update_counts()
+
+    def on_order_changed(self):
+        """끌어 옮기면 저장하고, 옮기며 사라진 줄 버튼을 다시 붙인다."""
+        self.save_tree()
+        self.attach_row_buttons()
 
     def on_item_renamed(self, item, column):
         """장 이름을 고치면 저장한다. 비우면 원래 이름으로 돌린다."""
@@ -453,11 +517,21 @@ class BookWindow(QMainWindow):
             self.statusBar().showMessage("이미 목록에 있는 영상입니다.", 5000)
             return
 
-        # 3. 뒤에서 가져오고, 끝나는 대로 목록 맨 끝에 넣는다
+        # 3. 받기 전에 '불러오는 중' 줄부터 목록 맨 끝에 보인다
+        targets = [t for t in targets if t not in self.pending]
+        if not targets:
+            return
+        self.book.toc = self.toc_from_tree()       # 끌어 옮긴 순서를 먼저 반영
+        self.pending.extend(targets)
+        self.refresh_tree()
+        self.tree.scrollToBottom()
+
+        # 4. 뒤에서 가져오고, 끝나는 대로 그 줄을 실제 영상으로 바꾼다
         fetcher = VideoFetcher(targets, self)
         fetcher.progress.connect(lambda n, total, what: self.statusBar().showMessage(
             "가져오는 중 (%d/%d) %s" % (n, total, what)))
         fetcher.fetched.connect(self.on_videos_fetched)
+        fetcher.target_done.connect(self.on_target_done)
         fetcher.failed.connect(lambda item_id, message: QMessageBox.warning(
             self, "영상 추가", "가져오지 못했습니다: %s\n\n%s" % (item_id, message)))
         fetcher.finished.connect(lambda: self.on_fetch_finished(fetcher))
@@ -473,6 +547,13 @@ class BookWindow(QMainWindow):
         self.tree.scrollToBottom()
         message = "%d편 추가" % added + (", 이미 있는 %d편은 건너뜀" % skipped if skipped else "")
         self.statusBar().showMessage(message, 8000)
+
+    def on_target_done(self, kind, item_id):
+        """주소 하나를 다 받았으면(실패 포함) 그 '불러오는 중' 줄을 지운다."""
+        if (kind, item_id) in self.pending:
+            self.pending.remove((kind, item_id))
+            self.book.toc = self.toc_from_tree()
+            self.refresh_tree()
 
     def on_fetch_finished(self, fetcher):
         self.fetchers.remove(fetcher)
@@ -521,52 +602,88 @@ class BookWindow(QMainWindow):
         self.add_from_text(youtube_text_from_mime(event.mimeData()))
         event.acceptProposedAction()
 
-    # ---------------------------------------------------------------- 원고 만들기
-    def pipeline_jobs(self):
-        """처리할 영상들 [(영상ID, 정보, 장 이름)]. 고른 영상이 있으면 그것만, 없으면 완료 아닌 영상 전부(목차 순서)."""
-        chosen = {item.data(0, VIDEO_ID_ROLE) for item in self.tree.selectedItems()
-                  if item.data(0, KIND_ROLE) == "video"}
-        jobs = []
+    # ---------------------------------------------------------------- 원고 생성(영상 한 편씩)
+    def job_for(self, video_id):
+        """원고 만들기 일감 (영상ID, 정보, 장 이름). 장 밖의 영상이면 장 이름은 빈칸."""
+        chapter = ""
         for entry in self.book.toc:
-            chapter = entry["title"] if entry["type"] == "chapter" else ""
-            for video_id in (entry["videos"] if entry["type"] == "chapter" else [entry["id"]]):
-                info = self.book.videos.get(video_id, {})
-                if (video_id in chosen) if chosen else info.get("status") != "완료":
-                    jobs.append((video_id, dict(info), chapter))
-        return jobs
+            if entry["type"] == "chapter" and video_id in entry["videos"]:
+                chapter = entry["title"]
+        return video_id, dict(self.book.videos.get(video_id, {})), chapter
 
-    def start_pipeline(self):
-        # 1. 처리할 영상과 확인
-        jobs = self.pipeline_jobs()
-        if not jobs:
-            QMessageBox.information(self, "원고 만들기", "처리할 영상이 없습니다. 모든 영상이 완료됐습니다.")
-            return
-        settings = load_settings()
-        model_name = dict(MODELS).get(settings["model"], settings["model"]).split(" — ")[0]
-        answer = QMessageBox.question(
-            self, "원고 만들기", "영상 %d편의 원고를 만듭니다(동시에 %d편씩, 모델: %s).\n\n"
-            "편마다 대본 받기 → 원고 작성 → 검수 → 자동 확인 순서로 진행하며, Claude 사용량을 씁니다.\n"
-            "이미 끝난 단계는 건너뜁니다. 계속할까요?" % (len(jobs), settings["concurrency"], model_name),
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if answer != QMessageBox.Yes:
-            return
+    def on_draft_button(self, video_id):
+        """줄 버튼: 끝난 영상이면 확인 뒤 다시 만들고, 아니면 바로 만든다."""
+        info = self.book.videos.get(video_id, {})
+        if info.get("status") == "완료":
+            answer = QMessageBox.question(
+                self, "다시 만들기", "「%s」\n\n이 영상의 원고와 검수 기록을 지우고 처음부터 다시 씁니다. "
+                "Claude 사용량을 씁니다. 계속할까요?" % info.get("title", video_id),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+            self.clear_draft_files(video_id)
+            self.log("원고를 지우고 다시 만듭니다: %s (EPUB에 반영하려면 메인 화면에서 EPUB을 다시 만드세요)"
+                     % info.get("title", video_id)[:40])
+        self.make_draft(video_id)
 
-        # 2. 뒤에서 돌린다
-        for video_id, _info, _chapter in jobs:
+    def clear_draft_files(self, video_id):
+        """원고·검수·실행 기록을 지운다. 대본은 남겨서 다시 받지 않는다."""
+        paths = VideoPaths(self.book.folder, video_id)
+        for path in (paths.draft, paths.before, paths.review, paths.verify, paths.writer_log, paths.checker_log):
+            if os.path.exists(path):
+                os.remove(path)
+
+    def make_draft(self, video_id):
+        """영상 한 편의 원고 만들기를 시작한다. 동시 실행 수가 찼으면 차례를 기다리게 한다."""
+        if video_id in self.runners or video_id in self.waiting:
+            return
+        if len(self.runners) >= load_settings()["concurrency"]:
+            self.waiting.append(video_id)
             self.set_video_status(video_id, "대기", "차례를 기다리는 중")
-        self.runner = PipelineRunner(self.book.folder, self.book.title, jobs, settings["concurrency"],
-                                     settings["model"], parent=self)
-        self.runner.status_changed.connect(self.set_video_status)
-        self.runner.finished.connect(self.on_pipeline_finished)
-        self.runner.start()
-        self.log("원고 만들기 시작: %d편, 모델 %s" % (len(jobs), settings["model"]))
+            self.update_buttons()
+            return
+        self.start_runner(video_id)
+
+    def start_runner(self, video_id):
+        settings = load_settings()
+        job = self.job_for(video_id)
+        runner = PipelineRunner(self.book.folder, self.book.title, [job], 1, settings["model"], parent=self)
+        runner.status_changed.connect(self.set_video_status)
+        runner.finished.connect(lambda vid=video_id: self.on_runner_finished(vid))
+        self.runners[video_id] = runner
+        model_name = dict(MODELS).get(settings["model"], settings["model"]).split(" — ")[0]
+        self.log("원고 생성 시작: %s (%s)" % (job[1].get("title", video_id)[:40], model_name))
+        self.update_row_button_for(video_id)
+        self.update_buttons()
+        runner.start()
+
+    def on_runner_finished(self, video_id):
+        """한 편이 끝나면 결과를 남기고, 기다리던 다음 영상을 시작한다."""
+        self.runners.pop(video_id, None)
+        info = self.book.videos.get(video_id, {})
+        self.log("원고 생성 끝: %s — %s" % (info.get("title", video_id)[:40], info.get("status", "")))
+        self.update_row_button_for(video_id)
+        if self.waiting:
+            self.start_runner(self.waiting.pop(0))
         self.update_buttons()
 
+    def update_row_button_for(self, video_id):
+        item = self.find_video_item(video_id)
+        if item is not None:
+            self.update_row_button(item)
+
     def stop_pipeline(self):
-        if self.runner:
-            self.runner.stop()
+        """기다리던 영상은 시작하지 않고, 진행 중인 영상은 멈춘다(다시 누르면 멈춘 단계부터)."""
+        waiting, self.waiting = self.waiting, []
+        for video_id in waiting:
+            self.set_video_status(video_id, "보류", "중지됨")
+        for runner in self.runners.values():
+            runner.stop()
+        if self.runners:
             self.log("중지 요청: 진행 중인 작업을 끝내는 중")
             self.stop_button.setEnabled(False)
+        else:
+            self.update_buttons()
 
     def set_video_status(self, video_id, status, note):
         """상태를 book.json에 저장하고 목록과 진행 기록에 보인다(주 스레드에서만 불린다)."""
@@ -580,17 +697,16 @@ class BookWindow(QMainWindow):
             self.show_status(item, status, note)
         self.log("[%s] %s — %s%s" % (status, info.get("title", video_id)[:40], note, ""))
 
-    def on_pipeline_finished(self):
-        done = sum(1 for v in self.book.videos.values() if v.get("status") == "완료")
-        held = sum(1 for v in self.book.videos.values() if v.get("status") == "보류")
-        self.log("원고 만들기 끝: 완료 %d편, 보류 %d편 (보류는 다시 누르면 멈춘 단계부터 이어서 합니다)" % (done, held))
-        self.runner = None
-        self.update_buttons()
-
-    # ---------------------------------------------------------------- 도움말·표지·EPUB
+    # ---------------------------------------------------------------- 도움말·표지
     def show_status_help(self):
         self.help_bubble = HelpBubble(status_help_html(), self)
         self.help_bubble.show_above(self.help_button)
+
+    def open_drafts_folder(self):
+        """원고(drafts/영상ID.md)가 저장되는 폴더를 탐색기로 연다. 아직 없으면 빈 폴더를 만들어 연다."""
+        folder = os.path.join(self.book.folder, "drafts")
+        os.makedirs(folder, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def make_cover(self):
         """지금 목차로 표지를 그려 미리 보여 주고, [사용]을 누르면 책 표지로 저장한다."""
@@ -608,79 +724,23 @@ class BookWindow(QMainWindow):
         self.log("표지를 만들었습니다.")
         self.cover_changed.emit(self.book.book_id)
 
-    def latest_epub(self):
-        path = (self.book.meta.get("epub") or {}).get("path")
-        return path if path and os.path.isfile(path) else None
-
-    def make_epub(self):
-        """원고가 있는 절로 EPUB을 만들고(코드로만), 바로 검사한다."""
-        # 1. 만든다
-        try:
-            cover, generated = read_or_generate_cover(self.book)
-            result = build_epub(self.book, cover)
-        except (BuildError, OSError) as error:
-            QMessageBox.warning(self, "EPUB 만들기", str(error))
-            return
-        self.book.meta["epub"]["path"] = result["path"]
-        self.book.save()
-        if generated:
-            self.cover_changed.emit(self.book.book_id)
-
-        # 2. 검사는 뒤에서 한다(처음 한 번은 표준 검사 도구를 받느라 시간이 걸린다)
-        self.log("EPUB을 만들었습니다. 검사하는 중…")
-        self.epub_button.setEnabled(False)
-        self.check_worker = EpubCheckWorker(result, self)
-        self.check_worker.progress.connect(self.log)
-        self.check_worker.checked.connect(self.on_epub_checked)
-        self.check_worker.start()
-
-    def on_epub_checked(self, result, checks):
-        failed = [c for c in checks if not c[1]]
-        lines = ["%s %s: %s" % ("✔" if ok else "✘", name, detail.splitlines()[0] if detail else "")
-                 for name, ok, detail in checks]
-        self.log("EPUB 만들기: 장 %d개, 절 %d편%s → %s" % (
-            len(result["chapters"]), len(result["sections"]),
-            ", 원고 없어 뺀 영상 %d편" % len(result["skipped"]) if result["skipped"] else "",
-            os.path.basename(result["path"])))
-        for line in lines:
-            self.log("  " + line)
-
-        # 3. 알린다
-        summary = ("장 %d개, 절 %d편으로 만들었습니다.%s\n\n%s\n\n%s" % (
-            len(result["chapters"]), len(result["sections"]),
-            "\n원고가 없어 뺀 영상: %s" % ", ".join(result["skipped"][:5]) if result["skipped"] else "",
-            "\n".join(lines), result["path"]))
-        box = QMessageBox(QMessageBox.Warning if failed else QMessageBox.Information, "EPUB 만들기", summary,
-                          QMessageBox.Ok, self)
-        view = box.addButton("EPUB 보기", QMessageBox.ActionRole)
-        box.exec()
-        self.check_worker = None
-        self.update_buttons()
-        if box.clickedButton() is view:
-            self.view_epub()
-
-    def view_epub(self):
-        path = self.latest_epub()
-        if not path:
-            QMessageBox.information(self, "EPUB 보기", "아직 만든 EPUB이 없습니다. 먼저 [EPUB 만들기]를 누르세요.")
-            return
-        from app.viewer import EpubViewer
-        self.viewer = EpubViewer(path)
-        self.viewer.show()
-
     def log(self, text):
         self.log_view.appendPlainText("%s  %s" % (now_text()[11:19], text))
 
     def closeEvent(self, event):
-        if self.runner is not None and self.runner.is_running():
+        if self.is_running():
             answer = QMessageBox.question(self, "닫기", "원고를 만드는 중입니다. 중지하고 닫을까요?\n"
-                                          "(다음에 원고 만들기를 누르면 멈춘 단계부터 이어서 합니다)",
+                                          "(다음에 줄의 [원고 생성]을 누르면 멈춘 단계부터 이어서 합니다)",
                                           QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
-            self.runner.stop()
-            self.runner.thread.join(10)
+            self.waiting = []
+            for runner in self.runners.values():
+                runner.stop()
+            for runner in list(self.runners.values()):
+                if runner.thread is not None:
+                    runner.thread.join(10)
         for fetcher in list(self.fetchers):
             fetcher.requestInterruption()
             fetcher.wait(3000)
@@ -708,19 +768,3 @@ class CoverPreviewDialog(QDialog):
         layout.addWidget(QLabel(note))
         layout.addWidget(buttons)
 
-
-class EpubCheckWorker(QThread):
-    """만든 EPUB을 뒤에서 검사한다. 표준 검사 도구(epubcheck·Java)가 없으면 처음 한 번 받는다."""
-    progress = Signal(str)
-    checked = Signal(object, object)       # (만들기 결과, [(항목, 통과, 설명)])
-
-    def __init__(self, result, parent=None):
-        super().__init__(parent)
-        self.result = result
-
-    def run(self):
-        java, jar, note = prepare_epubcheck(self.progress.emit)
-        checks = check_epub(self.result["path"], self.result["sections"], java, jar)
-        if note:                                   # 받기에 실패했으면 이유를 표준 검사 줄에 붙인다
-            checks = [(n, ok, "%s (%s)" % (d, note) if n == "epubcheck" else d) for n, ok, d in checks]
-        self.checked.emit(self.result, checks)

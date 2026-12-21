@@ -10,10 +10,12 @@ class VideoFetcher(QThread):
     progress(지금 번호, 전체 개수, 설명) : 하나 시작할 때마다
     fetched(영상 정보 목록)            : 하나 끝날 때마다(재생목록이면 그 안의 영상 전부)
     failed(주소, 오류 설명)            : 하나가 실패하면(나머지는 계속 읽는다)
+    target_done(종류, ID)              : 하나가 끝나면(성공·실패 모두). 화면의 '불러오는 중' 줄을 지울 때 쓴다
     """
     progress = Signal(int, int, str)
     fetched = Signal(list)
     failed = Signal(str, str)
+    target_done = Signal(str, str)
 
     def __init__(self, targets, parent=None):
         super().__init__(parent)
@@ -29,3 +31,4 @@ class VideoFetcher(QThread):
             except Exception as error:    # 네트워크·비공개 등 어떤 오류든 그 주소만 실패로 알리고 계속한다
                 message = str(error).replace("ERROR: ", "").strip().splitlines()[0] if str(error) else type(error).__name__
                 self.failed.emit(item_id, message[:200])
+            self.target_done.emit(kind, item_id)
