@@ -1,21 +1,25 @@
 """메인 창: 작업 중인 책을 표지 격자로 보여 주고, 위쪽 버튼으로 관리한다.
 
-버튼: 새로 만들기 / 편집 / 삭제 / 메타데이터 수정
+버튼: 새로 만들기 / 편집 / 삭제 / 메타데이터 수정 / 표지 생성 / EPUB 만들기 / EPUB 보기
+[표지 생성]은 Claude가 인터넷에서 책에 어울리는 그림을 찾고, 프로그램이 그 그림에 제목·저자를 얹어 표지로 만든다.
 표지를 더블 클릭하면 편집과 같이 책 작업 창을 연다.
 """
 import os
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QKeySequence, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap, QTextLayout
+from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (QAction, QColor, QKeySequence, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap,
+                           QTextLayout)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QProgressDialog, QHBoxLayout, QLabel, QListView, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy, QStyle,
                                QStyledItemDelegate, QToolBar, QVBoxLayout, QWidget)
 
 from app.book_window import BookWindow
+from app.cover_tasks import CoverHistoryDialog, CoverWorker
 from app.dialogs import KEEP_COVER, MetadataDialog, NewBookDialog, SettingsDialog
 from app.epub_tasks import EpubCheckWorker, latest_epub, unfinished_videos
 from core.book import Book
-from core.cover import make_no_cover_image, read_or_generate_cover, remove_cover, set_cover
+from core.cover_history import add_to_history, load_history, use_history_cover
+from core.cover import book_contents, make_no_cover_image, read_or_generate_cover, remove_cover, set_cover
 from core.epub_builder import BuildError, build_epub
 
 COVER_ICON = QSize(150, 225)        # 격자에 보이는 표지 크기(2:3)
@@ -67,8 +71,30 @@ def elided_lines(text, font, width, max_lines):
     return [line.rstrip() for line in lines]
 
 
+def draw_spinner(painter, rect, angle):
+    """표지(rect) 위를 어둡게 덮고, 가운데에 도는 동그란 로딩 표시를 그린다."""
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(0, 0, 0, 110))
+    painter.drawRoundedRect(rect, 3, 3)
+    size = 46
+    circle = QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2, size, size)
+    painter.setBrush(Qt.NoBrush)
+    painter.setPen(QPen(QColor(255, 255, 255, 70), 5))
+    painter.drawEllipse(circle)                                  # 옅은 바퀴
+    pen = QPen(QColor(255, 255, 255), 5)
+    pen.setCapStyle(Qt.RoundCap)
+    painter.setPen(pen)
+    painter.drawArc(circle, int(-angle * 16), 100 * 16)          # 그 위를 도는 짧은 호
+
+
 class BookCardDelegate(QStyledItemDelegate):
-    """격자 한 칸을 직접 그린다: 위에 표지(그림자, 둥근 모서리), 아래에 제목 두 줄과 저자 한 줄."""
+    """격자 한 칸을 직접 그린다: 위에 표지(그림자, 둥근 모서리), 아래에 제목 두 줄과 저자 한 줄.
+    loading에 든 책(표지를 만드는 중)은 표지 위를 어둡게 덮고 도는 로딩 표시를 그린다(angle은 메인 창이 돌린다)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.loading = set()
+        self.angle = 0
 
     def sizeHint(self, option, index):
         return GRID_CELL
@@ -105,6 +131,8 @@ class BookCardDelegate(QStyledItemDelegate):
         painter.setPen(QColor(0, 0, 0, 30))
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(QRectF(x, y, scaled.width(), scaled.height()), 3, 3)
+        if index.data(BOOK_ID_ROLE) in self.loading:
+            draw_spinner(painter, QRectF(x, y, scaled.width(), scaled.height()), self.angle)
 
         # 3. 제목(최대 두 줄)과 저자(한 줄, 회색)
         text_x, text_w = cell.x() + 10, cell.width() - 20
@@ -241,8 +269,11 @@ class MainWindow(QMainWindow):
         self.open_windows = {}      # 책 ID → 열려 있는 작업 창
         self.check_worker = None    # EPUB을 검사하는 중이면 그 일꾼
         self.epub_progress = None   # EPUB을 만드는 동안 띄우는 로딩 창
+        self.cover_workers = {}     # 책 ID → 표지를 만드는 중인 일꾼
+        self.spinner_timer = QTimer(self, interval=60)      # 표지를 만드는 책 위의 로딩 표시를 돌린다
+        self.spinner_timer.timeout.connect(self.turn_spinner)
 
-        self.setWindowTitle("yt2bk — 유튜브 영상으로 책 만들기")
+        self.setWindowTitle("yt2bk")
         self.setStyleSheet(STYLE)
         self.build_toolbar()
         self.build_grid()
@@ -262,8 +293,11 @@ class MainWindow(QMainWindow):
         for action in (self.new_action, self.edit_action, self.delete_action, self.meta_action):
             bar.addAction(action)
         bar.addSeparator()
+        self.cover_action = QAction("표지 생성", self, triggered=self.make_cover)
+        self.cover_action.setToolTip("인터넷에서 책에 어울리는 그림을 찾아 표지로 만듭니다(Claude 사용)")
         self.epub_action = QAction("EPUB 만들기", self, triggered=self.make_epub)
         self.view_action = QAction("EPUB 보기", self, triggered=self.view_epub)
+        bar.addAction(self.cover_action)
         bar.addAction(self.epub_action)
         bar.addAction(self.view_action)
 
@@ -332,6 +366,7 @@ class MainWindow(QMainWindow):
         self.meta_action.setEnabled(count == 1)
         book = self.selected_book()
         self.epub_action.setEnabled(book is not None and self.check_worker is None)
+        self.cover_action.setEnabled(book is not None)
         self.view_action.setEnabled(book is not None and latest_epub(self.working_book(book)) is not None)
         if count > 1:
             self.statusBar().showMessage("%d권 선택" % count)
@@ -354,6 +389,8 @@ class MainWindow(QMainWindow):
         try:
             set_cover(book.folder, choice) if choice else remove_cover(book.folder)
             book.meta["cover_source"] = "uploaded" if choice else ""
+            book.meta.pop("cover_credit", None)     # 인터넷 그림 표지의 출처는 더 이상 맞지 않는다
+            book.meta.pop("cover_history_file", None)
             book.save()
         except OSError as error:
             QMessageBox.warning(self, "표지", "표지를 저장하지 못했습니다.\n\n%s" % error)
@@ -369,8 +406,10 @@ class MainWindow(QMainWindow):
         if window is None:
             window = BookWindow(self.books[book_id])
             window.closed.connect(self.on_book_window_closed)
-            window.cover_changed.connect(lambda book_id: self.reload_books(select_id=book_id))
             self.open_windows[book_id] = window
+        # 최소화돼 있으면 원래 크기(최대화였으면 최대화)로 되돌려야 앞으로 나온다
+        if window.isMinimized():
+            window.setWindowState(window.windowState() & ~Qt.WindowMinimized)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -416,6 +455,82 @@ class MainWindow(QMainWindow):
         book.save()
         self.apply_cover_choice(book, dialog.cover_choice)
         self.reload_books(select_id=book.book_id)
+
+    # ---------------------------------------------------------------- 표지 생성
+    def make_cover(self):
+        """표지 기록 창을 띄운다. 거기서 예전 표지를 고르거나, 새로 만들기·멈추기를 한다."""
+        selected = self.selected_book()
+        if selected is None:
+            return
+        book = self.working_book(selected)
+        dialog = CoverHistoryDialog(book.title, load_history(book.folder), book.meta.get("cover_history_file"),
+                                    book.book_id in self.cover_workers, self)
+        dialog.exec()
+        if dialog.choice == "use":
+            try:
+                use_history_cover(book, dialog.chosen)
+            except OSError as error:
+                QMessageBox.warning(self, "표지 생성", "표지를 바꾸지 못했습니다.\n\n%s" % error)
+            self.reload_books(select_id=book.book_id)
+        elif dialog.choice == "generate":
+            self.start_cover_worker(book)
+        elif dialog.choice == "stop" and book.book_id in self.cover_workers:
+            self.cover_workers[book.book_id].stop()
+
+    def start_cover_worker(self, book):
+        """뒤에서 표지를 만든다. 그동안 격자의 그 책 표지 위에 도는 로딩 표시를 얹는다."""
+        if book.book_id in self.cover_workers:
+            return
+        worker = CoverWorker(book.folder, dict(book.meta), book_contents(book), self)
+        book_id, title = book.book_id, book.title
+        worker.progress.connect(lambda text: self.statusBar().showMessage("표지 생성 「%s」: %s" % (title, text)))
+        worker.done.connect(lambda data, credit: self.on_cover_made(book_id, data, credit))
+        worker.failed.connect(lambda message: self.on_cover_failed(title, message))
+        worker.finished.connect(lambda: self.on_cover_worker_finished(book_id))
+        self.cover_workers[book_id] = worker
+        self.grid.itemDelegate().loading.add(book_id)
+        self.spinner_timer.start()
+        worker.start()
+
+    def turn_spinner(self):
+        """로딩 표시를 조금씩 돌린다."""
+        delegate = self.grid.itemDelegate()
+        delegate.angle = (delegate.angle + 30) % 360
+        self.grid.viewport().update()
+
+    def on_cover_made(self, book_id, data, credit):
+        """만든 표지를 기록에 남기고 바로 그 책의 표지로 쓴다(예전 것은 [표지 생성] 창에서 다시 고를 수 있다)."""
+        if book_id not in self.books:           # 만드는 동안 책이 지워졌다
+            return
+        book = self.working_book(self.books[book_id])
+        try:
+            use_history_cover(book, add_to_history(book.folder, data, credit))
+        except OSError as error:
+            QMessageBox.warning(self, "표지 생성", "표지를 저장하지 못했습니다.\n\n%s" % error)
+            return
+        self.reload_books(select_ids=selected_ids(self.grid))
+        self.statusBar().showMessage("「%s」 표지를 만들었습니다. [표지 생성]에서 예전 표지로 바꿀 수 있습니다." % book.title)
+
+    def on_cover_failed(self, title, message):
+        if message == "중지됨":
+            self.statusBar().showMessage("「%s」 표지 생성을 멈췄습니다." % title)
+        else:
+            QMessageBox.warning(self, "표지 생성", "「%s」 표지를 만들지 못했습니다.\n\n%s" % (title, message))
+
+    def on_cover_worker_finished(self, book_id):
+        self.cover_workers.pop(book_id, None)
+        self.grid.itemDelegate().loading.discard(book_id)
+        if not self.cover_workers:
+            self.spinner_timer.stop()
+        self.grid.viewport().update()
+
+    def closeEvent(self, event):
+        """표지를 만드는 중에 닫으면 멈추고 끝나기를 잠깐 기다린다(돌던 일꾼이 남아 프로그램이 죽지 않게)."""
+        for worker in list(self.cover_workers.values()):
+            worker.stop()
+        for worker in list(self.cover_workers.values()):
+            worker.wait(10000)
+        super().closeEvent(event)
 
     # ---------------------------------------------------------------- EPUB
     def working_book(self, book):

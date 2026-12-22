@@ -29,7 +29,7 @@ def make_no_cover_image(path):
 
     # 3. 글자
     d.text((cx, cy + 160), "표지 없음", font=ImageFont.truetype(FONT_BOLD, 54), fill=(120, 126, 136), anchor="mm")
-    d.text((cx, cy + 230), "책 작업 창에서 표지를 만들 수 있어요", font=ImageFont.truetype(FONT_REGULAR, 26),
+    d.text((cx, cy + 230), "위의 [표지 생성]으로 만들 수 있어요", font=ImageFont.truetype(FONT_REGULAR, 26),
            fill=(150, 156, 166), anchor="mm")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     img.save(path)
@@ -172,7 +172,8 @@ def book_contents(book):
     chapters = [e.get("title", "") for e in book.toc if e.get("type") == "chapter" and e.get("videos")]
     if chapters:
         return chapters
-    return [book.videos.get(vid, {}).get("title", "") for vid in book.all_video_ids()]
+    videos = [book.videos.get(vid, {}) for vid in book.all_video_ids()]
+    return [info.get("section_title") or info.get("title", "") for info in videos]
 
 
 def read_or_generate_cover(book):

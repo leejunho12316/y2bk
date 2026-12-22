@@ -182,11 +182,9 @@ def test_button_starts_only_that_video_with_its_chapter(runner_window):
     runner = w.runners["bbbbbbbbbbb"]
     assert runner.jobs[0][2] == "새 장" and len(runner.jobs) == 1
     assert row_button(w, w.find_video_item("bbbbbbbbbbb")).text() == "진행 중"
-    assert not w.cover_button.isEnabled()
     runner.finish()
     assert not w.runners and w.book.videos["bbbbbbbbbbb"]["status"] == "완료"
     assert row_button(w, w.find_video_item("bbbbbbbbbbb")).text() == "다시 만들기"
-    assert w.cover_button.isEnabled()
 
 
 def test_third_video_waits_until_one_finishes(runner_window):

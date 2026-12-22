@@ -48,22 +48,23 @@ def find_claude():
                       "찾아본 곳: PATH, " + ", ".join(claude_candidates()))
 
 
-def build_command(model=None):
-    """claude 실행 명령. 개인 설정을 읽지 않고(--safe-mode), 고른 모델(--model)로 실행한다."""
+def build_command(model=None, allowed_tools=ALLOWED_TOOLS):
+    """claude 실행 명령. 개인 설정을 읽지 않고(--safe-mode), 고른 모델(--model)로 실행한다.
+    allowed_tools: 허락할 도구(기본은 파일 읽기·쓰기·고치기. 표지 찾기는 인터넷 검색도 허락한다)."""
     command = [find_claude(), "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
-               "--allowedTools", ALLOWED_TOOLS, "--no-session-persistence", "--safe-mode"]
+               "--allowedTools", allowed_tools, "--no-session-persistence", "--safe-mode"]
     if model:
         command += ["--model", model]
     return command
 
 
-def run_claude(prompt, work_dir, log_path, stop_event=None, model=None):
+def run_claude(prompt, work_dir, log_path, stop_event=None, model=None, allowed_tools=ALLOWED_TOOLS):
     """prompt를 실행하고 Claude의 마지막 답(글자)을 돌려준다. 실패하면 ClaudeError.
 
     stop_event가 켜지면 실행 중인 claude를 끝내고 ClaudeError("중지됨")를 낸다.
     """
     # 1. 실행한다(지시문은 표준 입력으로 넘긴다: 명령줄 길이 제한을 피하려고)
-    command = build_command(model)
+    command = build_command(model, allowed_tools)
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     process = subprocess.Popen(command, cwd=work_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, encoding="utf-8", errors="replace", creationflags=flags)

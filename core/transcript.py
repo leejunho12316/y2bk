@@ -57,7 +57,7 @@ def fetch_transcript(video_id, title, out_path):
     except Exception:
         try:
             transcript = available.find_generated_transcript(["ko"])
-            kind = "자동 생성 자막(YouTube ASR) — 음성 인식 오류 있을 수 있음"
+            kind = "자동 생성 자막(YouTube ASR) - 음성 인식 오류 있을 수 있음"
         except Exception:
             pass
     if transcript is None:

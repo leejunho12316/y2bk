@@ -179,7 +179,7 @@ class EpubViewer(QMainWindow):
         self.page_count = 1
         self.landing = "first"      # 파일을 열면 갈 곳: "first", "last", 또는 위치 id
         self.zoom = 1.0
-        self.setWindowTitle("EPUB 보기 — %s" % self.book.title)
+        self.setWindowTitle("EPUB 보기 - %s" % self.book.title)
 
         # 1. 왼쪽 목차, 가운데 본문
         self.toc_tree = QTreeWidget()

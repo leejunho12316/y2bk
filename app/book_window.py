@@ -4,25 +4,29 @@
     - 영상을 끌어서 위아래로 옮기면 책에 실리는 순서가 바뀐다
     - [장 추가]로 장을 만들고, 영상을 장 위에 놓으면 그 장에 들어간다(장 밖으로 꺼낼 수도 있다)
     - 장 이름은 더블 클릭(또는 F2)으로 고친다
+    - [원고 모두 생성]: 완료되지 않은 영상 전부를 목차 순서대로 만든다(동시 실행 수만큼씩)
     - [원고 폴더]: 작성된 원고(md 파일)가 있는 drafts 폴더를 탐색기로 연다
     - [영상 추가] 또는 브라우저에서 유튜브 링크를 끌어다 놓아 영상을 넣는다
     - [선택 삭제]: 영상은 책에서 빼고, 장은 지우되 안의 영상은 그 자리에 남긴다
     - 영상 줄 오른쪽 [원고 생성]으로 그 영상 한 편의 원고를 만든다(끝난 영상은 [다시 만들기])
+    - 목록 왼쪽 여백에서 위아래로 끌면 그 사이 줄을 한꺼번에 고른다(줄 위에서 끌면 옮기기)
+    - 영상 제목을 더블 클릭하면 절 이름을 고친다(EPUB의 절 제목이 된다. 비우면 원고의 제목으로 돌아간다)
+    - 채널명을 더블 클릭하면 그 영상 페이지를, 상태의 '완료'를 더블 클릭하면 그 원고(md 파일)를 연다
 """
 import os
 
-from PySide6.QtCore import QPoint, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter
+from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QMainWindow, QMessageBox, QPlainTextEdit, QSplitter, QPushButton, QToolButton,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QRubberBand, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from app.dialogs import AddUrlsDialog
 from app.pipeline_runner import PipelineRunner
 from core.book import now_text
 from core.pipeline import VideoPaths
 from app.video_fetcher import VideoFetcher
-from core.cover import book_contents, generate_cover
 from core.settings import MODELS, load_settings
 from core.youtube import find_youtube_urls, format_duration
 
@@ -51,7 +55,7 @@ QLabel#dropHint { color: #8a9099; padding: 2px 0 6px 0; }
 QPushButton { padding: 5px 12px; border: 1px solid #d5d9de; border-radius: 6px; background: #fafbfc; }
 QPushButton:hover { background: #f0f3f6; }
 QPushButton:disabled { color: #b5bac1; border-color: #eceef1; }
-QTreeWidget { border: 1px solid #e3e6ea; border-radius: 8px; padding: 4px; background: #ffffff; }
+QTreeWidget { border: 1px solid #e3e6ea; border-radius: 8px; padding: 4px 4px 4px 16px; background: #ffffff; }
 QTreeWidget::item { padding: 5px 2px; }
 QTreeWidget::item:selected { background: #e8f1fe; color: #111; }
 QTreeWidget[dropping="true"] { border: 2px dashed #4a8df8; background: #f5f9ff; }
@@ -108,6 +112,39 @@ def youtube_text_from_mime(mime):
     return "\n".join(chapters)
 
 
+MIN_COLUMN_WIDTH = 40
+START_WIDTHS = {1: 150, STATUS_COLUMN: 56, DRAFT_COLUMN: 96}     # 제목 칸은 남는 폭을 모두 쓴다
+
+
+class PinHeader(QHeaderView):
+    """목차 목록 위의 가는 줄. 글자 없이, 제목|채널, 채널|상태 사이에만 작은 핀을 그린다(버튼 칸은 폭 고정)."""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.setFixedHeight(14)
+        self.setSectionsClickable(False)
+        self.setHighlightSections(False)
+
+    def paintSection(self, painter, rect, logical_index):
+        painter.save()
+        painter.fillRect(rect, QColor("#ffffff"))
+        if logical_index < STATUS_COLUMN:                     # 상태 칸 오른쪽(버튼 앞)부터는 핀이 없다
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#b5bac1"))
+            painter.drawRoundedRect(QRectF(rect.right() - 2, rect.center().y() - 5, 4, 10), 2, 2)
+        painter.restore()
+
+
+class FirstColumnEditDelegate(QStyledItemDelegate):
+    """제목 칸(첫 칸)만 고칠 수 있게 한다. 채널·상태 칸을 더블 클릭하면 고치기 대신 링크·원고를 연다."""
+
+    def createEditor(self, parent, option, index):
+        if index.column() != 0:
+            return None
+        return super().createEditor(parent, option, index)
+
+
 class TocTree(QTreeWidget):
     """영상과 장을 한 목록에서 끌어 옮기는 목차.
 
@@ -120,22 +157,112 @@ class TocTree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setColumnCount(4)        # 제목 | 채널 · 길이 | 상태 | [원고 생성]
-        self.setHeaderHidden(True)
-        self.header().setStretchLastSection(False)
-        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.header().setSectionResizeMode(STATUS_COLUMN, QHeaderView.ResizeToContents)
-        self.header().setSectionResizeMode(DRAFT_COLUMN, QHeaderView.Fixed)
-        self.header().resizeSection(DRAFT_COLUMN, 96)
+        # 목록 위 가는 줄: 칸 사이 핀을 끌어 칸 폭을 바꾼다(핀 왼쪽 칸이 커지면 오른쪽 칸이 그만큼 작아진다)
+        self.setHeader(PinHeader(self))
+        self.setHeaderHidden(False)
+        self.fitting = False
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(MIN_COLUMN_WIDTH)
+        for column in range(STATUS_COLUMN):
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+        header.setSectionResizeMode(STATUS_COLUMN, QHeaderView.Fixed)     # 상태 칸 폭은 채널|상태 핀으로만
+        header.setSectionResizeMode(DRAFT_COLUMN, QHeaderView.Fixed)      # 버튼 칸은 폭 고정
+        for column, width in START_WIDTHS.items():
+            header.resizeSection(column, width)
+        header.sectionResized.connect(self.on_column_resized)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 왼쪽 여백에서 끌 때 보이는 사각형. 목록 전체(여백 포함) 위에 그려야 여백 쪽이 잘리지 않는다
+        self.band = QRubberBand(QRubberBand.Rectangle, self)
+        self.band_start = None
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDrop)        # 안에서 옮기기 + 브라우저에서 놓기
         self.setDefaultDropAction(Qt.MoveAction)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.setItemDelegate(FirstColumnEditDelegate(self))     # 이름 고치기는 제목 칸에서만
         self.setAnimated(True)
         self.setIndentation(22)
         self.invisibleRootItem().setFlags(self.invisibleRootItem().flags() | Qt.ItemIsDropEnabled)
+
+    # ---------------------------------------------------------------- 칸 폭
+    def on_column_resized(self, column, old, new):
+        """핀을 끌면 그 핀 오른쪽 칸이 반대로 줄거나 늘어, 전체 폭은 목록 폭 그대로다."""
+        if self.fitting or column >= STATUS_COLUMN:
+            return
+        self.fitting = True
+        header = self.header()
+        right = header.sectionSize(column + 1)
+        delta = min(new - old, right - MIN_COLUMN_WIDTH)        # 오른쪽 칸은 최소 폭까지만 줄인다
+        header.resizeSection(column, old + delta)
+        header.resizeSection(column + 1, right - delta)
+        self.fitting = False
+
+    def resizeEvent(self, event):
+        """창 크기가 바뀌면 늘거나 준 폭은 제목 칸이 맡는다."""
+        super().resizeEvent(event)
+        self.fitting = True
+        header = self.header()
+        others = sum(header.sectionSize(c) for c in range(1, DRAFT_COLUMN + 1))
+        header.resizeSection(0, max(MIN_COLUMN_WIDTH, self.viewport().width() - others))
+        self.fitting = False
+
+    # ---------------------------------------------------------------- 왼쪽 여백에서 끌어 고르기
+    def event(self, event):
+        """목록 왼쪽 여백(줄 바깥)에서 누르고 위아래로 끌면 그 사이 줄을 한꺼번에 고른다.
+        줄 위에서 끌면 줄이 옮겨지므로, 여러 줄을 고를 때는 여백에서 끈다. Ctrl을 누르면 지금 고른 것에 더한다."""
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            point = self.viewport().mapFromGlobal(event.globalPosition().toPoint())
+            if not self.viewport().rect().contains(point):          # 줄이 아닌 자리(여백)를 눌렀다
+                self.band_start = point
+                self.band_adding = bool(event.modifiers() & Qt.ControlModifier)
+                self.select_band(point)
+                self.band.show()
+                self.band.raise_()
+                return True
+        elif kind == QEvent.MouseMove and self.band_start is not None:
+            self.select_band(self.viewport().mapFromGlobal(event.globalPosition().toPoint()))
+            return True
+        elif kind == QEvent.MouseButtonRelease and self.band_start is not None:
+            self.band.hide()
+            self.band_start = None
+            return True
+        return super().event(event)
+
+    def select_band(self, point):
+        """누른 곳부터 지금 마우스 자리까지 사각형을 그리고, 그 사각형에 걸친 줄을 고른다."""
+        area = QRect(self.band_start, point).normalized()
+        self.show_band(area)
+        # 고를 범위는 줄이 있는 곳 안으로 당긴다. 모서리가 줄 밖에 있으면 Qt가 마지막 줄까지 전부 고르기 때문
+        flags = QItemSelectionModel.Select if self.band_adding else QItemSelectionModel.ClearAndSelect
+        rows_bottom = self.rows_bottom()
+        top, bottom = max(0, area.top()), min(area.bottom(), rows_bottom, self.viewport().height() - 1)
+        if top > bottom:                                    # 줄이 없는 곳(마지막 줄 아래)만 덮었다
+            if not self.band_adding:
+                self.clearSelection()
+            return
+        left, right = max(0, area.left()), min(area.right(), self.viewport().width() - 1)
+        self.setSelection(QRect(QPoint(left, top), QPoint(max(left, right), bottom)), flags | QItemSelectionModel.Rows)
+
+    def rows_bottom(self):
+        """보이는 마지막 줄의 아래 끝(줄 영역 기준). 줄이 없으면 -1."""
+        count = self.topLevelItemCount()
+        if not count:
+            return -1
+        last = self.topLevelItem(count - 1)
+        if last.isExpanded() and last.childCount():
+            last = last.child(last.childCount() - 1)
+        return self.visualItemRect(last).bottom()
+
+    def show_band(self, area):
+        """줄 영역 기준 사각형(area)을 목록 전체 기준으로 옮겨 그린다. 위로는 핀 줄 아래, 아래로는 목록 끝에서 멈춘다."""
+        rect = area.translated(self.viewport().geometry().topLeft())
+        floor = self.header().geometry().bottom() + 1 if self.header().isVisible() else self.viewport().geometry().top()
+        rect.setTop(max(rect.top(), floor))
+        rect.setBottom(min(rect.bottom(), self.viewport().geometry().bottom()))
+        self.band.setGeometry(rect)
 
     # ---------------------------------------------------------------- 놓는 자리 계산
     def drop_target(self, event):
@@ -245,7 +372,6 @@ class TocTree(QTreeWidget):
 
 class BookWindow(QMainWindow):
     closed = Signal(str)        # 창이 닫히면 책 ID를 알린다(메인에서 같은 책 창을 두 번 열지 않게)
-    cover_changed = Signal(str)  # 표지가 바뀌면 책 ID를 알린다(메인 표지 격자를 새로 그리게)
 
     def __init__(self, book, parent=None):
         super().__init__(parent)
@@ -255,7 +381,7 @@ class BookWindow(QMainWindow):
         self.runners = {}       # 원고를 만드는 중인 영상: {영상ID: PipelineRunner}
         self.waiting = []       # 동시 실행 수가 차서 차례를 기다리는 영상ID
         self.filling = False    # 목록을 다시 그리는 중에는 이름 바뀜 알림을 무시한다
-        self.setWindowTitle("책 작업 — %s" % book.title)
+        self.setWindowTitle("책 작업 - %s" % book.title)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)       # 목록 밖(창 아무 곳)에 놓아도 받는다
         self.setCentralWidget(self.build_panel())
@@ -274,6 +400,10 @@ class BookWindow(QMainWindow):
         self.tree = TocTree()
         self.tree.order_changed.connect(self.on_order_changed)
         self.tree.urls_dropped.connect(self.add_from_text)
+        self.tree.itemDoubleClicked.connect(self.on_item_double_clicked)
+        # 열 수 있는 칸 위에서는 손가락 모양 커서. 마우스 움직임 추적(setMouseTracking)은 켜지 않는다:
+        # 켜면 줄 오른쪽 버튼에 마우스를 올리기만 해도 그 줄이 선택돼, [선택 삭제]가 엉뚱한 줄을 지운다
+        self.tree.viewport().installEventFilter(self)
         self.tree.itemChanged.connect(self.on_item_renamed)
         self.tree.itemSelectionChanged.connect(self.update_buttons)
 
@@ -282,21 +412,22 @@ class BookWindow(QMainWindow):
         buttons.addStretch()
         for button in (self.add_button, self.chapter_button, self.remove_button):
             buttons.addWidget(button)
-        # 아래: 중지·표지 버튼과 진행 기록
+        # 아래: 원고 버튼들과 진행 기록
         self.stop_button = QPushButton("중지", clicked=self.stop_pipeline)
         self.stop_button.setEnabled(False)
         self.help_button = QToolButton(objectName="helpButton", text="?")
         self.help_button.setToolTip("절 상태 설명")
         self.help_button.setCursor(Qt.PointingHandCursor)
         self.help_button.clicked.connect(self.show_status_help)
-        self.cover_button = QPushButton("표지 생성", clicked=self.make_cover)
+        self.all_drafts_button = QPushButton("원고 모두 생성", clicked=self.make_all_drafts)
+        self.all_drafts_button.setToolTip("완료되지 않은 영상의 원고를 목차 순서대로 한 번에 만듭니다")
         self.drafts_button = QPushButton("원고 폴더", clicked=self.open_drafts_folder)
         self.drafts_button.setToolTip("작성된 원고(md 파일)가 있는 drafts 폴더를 엽니다")
         run_bar = QHBoxLayout()
-        run_bar.addWidget(QLabel("상태 설명", objectName="dropHint"))
+        run_bar.addWidget(QLabel("로그", objectName="dropHint"))
         run_bar.addWidget(self.help_button)
         run_bar.addStretch()
-        for button in (self.stop_button, self.drafts_button, self.cover_button):
+        for button in (self.all_drafts_button, self.stop_button, self.drafts_button):
             run_bar.addWidget(button)
         self.log_view = QPlainTextEdit(readOnly=True)
         self.log_view.setMaximumBlockCount(2000)
@@ -317,16 +448,16 @@ class BookWindow(QMainWindow):
         return panel
 
     def video_item(self, video_id):
-        """영상 한 줄: 제목 | 채널 · 길이. 이름은 고칠 수 없고, 안에 무엇도 넣을 수 없다."""
+        """영상 한 줄: 절 이름 | 채널 · 길이. 절 이름(첫 칸)만 고칠 수 있고, 안에 무엇도 넣을 수 없다."""
         info = self.book.videos.get(video_id, {})
         detail = " · ".join(x for x in (info.get("channel"), format_duration(info.get("duration"))) if x)
-        item = QTreeWidgetItem([info.get("title", video_id), detail, "", ""])
+        item = QTreeWidgetItem([info.get("section_title") or info.get("title", video_id), detail, "", ""])
         item.setData(0, KIND_ROLE, "video")
         item.setData(0, VIDEO_ID_ROLE, video_id)
         item.setToolTip(0, "%s\n%s" % (info.get("title", video_id), info.get("url", "")))
         item.setForeground(1, Qt.gray)
         self.show_status(item, info.get("status", "대기"), info.get("note", ""))
-        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled | Qt.ItemIsEditable)
         return item
 
     def pending_item(self, kind, item_id):
@@ -424,7 +555,11 @@ class BookWindow(QMainWindow):
         """영상 줄 오른쪽에 상태를 색으로 보이고, 마우스를 올리면 사유가 보이게 한다. 줄 버튼도 맞춘다."""
         item.setText(STATUS_COLUMN, status)
         item.setForeground(STATUS_COLUMN, QColor(STATUS_COLORS.get(status, "#555")))
-        item.setToolTip(STATUS_COLUMN, note or status)
+        video_id = item.data(0, VIDEO_ID_ROLE)
+        item.setToolTip(STATUS_COLUMN, video_id + ".md" if status == "완료" else (note or status))
+        font = item.font(STATUS_COLUMN)
+        font.setUnderline(status == "완료")                 # 누를 수 있다는 표시
+        item.setFont(STATUS_COLUMN, font)
         self.update_row_button(item)
 
     def find_video_item(self, video_id):
@@ -442,7 +577,7 @@ class BookWindow(QMainWindow):
         running = self.is_running()
         self.remove_button.setEnabled(bool(self.tree.selectedItems()) and not running)
         self.stop_button.setEnabled(running)
-        self.cover_button.setEnabled(not running)
+        self.all_drafts_button.setEnabled(bool(self.book.videos))
 
     # ---------------------------------------------------------------- 목록 → book.toc 저장
     def toc_from_tree(self):
@@ -467,13 +602,34 @@ class BookWindow(QMainWindow):
         self.attach_row_buttons()
 
     def on_item_renamed(self, item, column):
-        """장 이름을 고치면 저장한다. 비우면 원래 이름으로 돌린다."""
-        if self.filling or column != 0 or item.data(0, KIND_ROLE) != "chapter":
+        """장 이름·절 이름을 고치면 저장한다. 장 이름을 비우면 원래 이름으로 돌린다."""
+        if self.filling or column != 0:
+            return
+        if item.data(0, KIND_ROLE) == "video":
+            self.rename_section(item)
+            return
+        if item.data(0, KIND_ROLE) != "chapter":
             return
         if not item.text(0).strip():
             self.refresh_tree()
             return
         self.save_tree()
+
+    def rename_section(self, item):
+        """절 이름을 book.json의 section_title에 저장한다. EPUB을 만들 때 원고의 제목 대신 이 이름을 쓴다.
+        비우면 지정을 지워 원고의 제목으로 돌아간다(목록에는 영상 제목이 보인다). 영상 제목(title)은 그대로 둔다."""
+        info = self.book.videos.get(item.data(0, VIDEO_ID_ROLE))
+        if info is None:
+            return
+        name = item.text(0).strip()
+        if name and name != (info.get("section_title") or info.get("title")):
+            info["section_title"] = name
+        elif not name:
+            info.pop("section_title", None)
+        self.book.save()
+        self.filling = True                                 # 아래 글자 바꾸기로 이 알림이 또 오지 않게
+        item.setText(0, info.get("section_title") or info.get("title", ""))
+        self.filling = False
 
     # ---------------------------------------------------------------- 장 추가
     def add_chapter(self):
@@ -626,6 +782,29 @@ class BookWindow(QMainWindow):
                      % info.get("title", video_id)[:40])
         self.make_draft(video_id)
 
+    def make_all_drafts(self):
+        """완료되지 않은 영상 전부를 목차 순서대로 원고 생성에 넣는다(동시 실행 수만큼씩 돌고 나머지는 기다린다)."""
+        # 1. 할 영상을 고른다: 완료됐거나 이미 돌고·기다리는 영상은 뺀다
+        targets = [item.data(0, VIDEO_ID_ROLE) for item in self.video_items()]
+        targets = [vid for vid in targets if self.book.videos.get(vid, {}).get("status") != "완료"
+                   and vid not in self.runners and vid not in self.waiting]
+        if not targets:
+            QMessageBox.information(self, "원고 모두 생성", "새로 만들 원고가 없습니다. 모든 영상이 완료됐거나 진행 중입니다.")
+            return
+
+        # 2. 사용량을 쓰니 한 번 묻는다
+        answer = QMessageBox.question(
+            self, "원고 모두 생성", "완료되지 않은 영상 %d편의 원고를 목차 순서대로 만듭니다. "
+            "멈춘 단계가 있는 영상은 거기부터 이어서 합니다.\n\nClaude 사용량을 씁니다. 계속할까요?" % len(targets),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if answer != QMessageBox.Yes:
+            return
+
+        # 3. 차례로 넣는다(동시 실행 수가 차면 나머지는 '대기'로 줄을 선다)
+        self.log("원고 모두 생성: %d편" % len(targets))
+        for video_id in targets:
+            self.make_draft(video_id)
+
     def clear_draft_files(self, video_id):
         """원고·검수·실행 기록을 지운다. 대본은 남겨서 다시 받지 않는다."""
         paths = VideoPaths(self.book.folder, video_id)
@@ -651,7 +830,7 @@ class BookWindow(QMainWindow):
         runner.status_changed.connect(self.set_video_status)
         runner.finished.connect(lambda vid=video_id: self.on_runner_finished(vid))
         self.runners[video_id] = runner
-        model_name = dict(MODELS).get(settings["model"], settings["model"]).split(" — ")[0]
+        model_name = dict(MODELS).get(settings["model"], settings["model"]).split(" - ")[0]
         self.log("원고 생성 시작: %s (%s)" % (job[1].get("title", video_id)[:40], model_name))
         self.update_row_button_for(video_id)
         self.update_buttons()
@@ -661,7 +840,7 @@ class BookWindow(QMainWindow):
         """한 편이 끝나면 결과를 남기고, 기다리던 다음 영상을 시작한다."""
         self.runners.pop(video_id, None)
         info = self.book.videos.get(video_id, {})
-        self.log("원고 생성 끝: %s — %s" % (info.get("title", video_id)[:40], info.get("status", "")))
+        self.log("원고 생성 끝: %s - %s" % (info.get("title", video_id)[:40], info.get("status", "")))
         self.update_row_button_for(video_id)
         if self.waiting:
             self.start_runner(self.waiting.pop(0))
@@ -695,34 +874,54 @@ class BookWindow(QMainWindow):
         item = self.find_video_item(video_id)
         if item is not None:
             self.show_status(item, status, note)
-        self.log("[%s] %s — %s%s" % (status, info.get("title", video_id)[:40], note, ""))
+        self.log("[%s] %s - %s%s" % (status, info.get("title", video_id)[:40], note, ""))
 
-    # ---------------------------------------------------------------- 도움말·표지
+    # ---------------------------------------------------------------- 도움말·폴더
     def show_status_help(self):
         self.help_bubble = HelpBubble(status_help_html(), self)
         self.help_bubble.show_above(self.help_button)
+
+    # ---------------------------------------------------------------- 제목·완료 더블 클릭
+    def clickable(self, item, column):
+        """그 칸을 더블 클릭하면 무엇을 여는지: "video"(영상 페이지), "draft"(원고), None. (제목 칸은 이름 고치기)"""
+        if item is None or item.data(0, KIND_ROLE) != "video":
+            return None
+        if column == 1:
+            return "video"
+        if column == STATUS_COLUMN and item.text(STATUS_COLUMN) == "완료":
+            return "draft"
+        return None
+
+    def on_item_double_clicked(self, item, column):
+        """채널명 → 영상 페이지, '완료' → 그 원고 md 파일. (제목 칸 더블 클릭은 이름 고치기)"""
+        target = self.clickable(item, column)
+        video_id = item.data(0, VIDEO_ID_ROLE)
+        if target == "video":
+            url = self.book.videos.get(video_id, {}).get("url") or "https://www.youtube.com/watch?v=" + video_id
+            QDesktopServices.openUrl(QUrl(url))
+        elif target == "draft":
+            path = VideoPaths(self.book.folder, video_id).draft
+            if os.path.exists(path):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            else:
+                QMessageBox.information(self, "원고 열기", "원고 파일이 없습니다.\n%s" % path)
+
+    def eventFilter(self, watched, event):
+        """목록 위에서 마우스를 움직이면, 더블 클릭으로 열 수 있는 칸(채널명, 완료)에서만 손가락 모양 커서로 바꾼다."""
+        if watched is self.tree.viewport() and event.type() == QEvent.HoverMove:
+            pos = event.position().toPoint()
+            target = self.clickable(self.tree.itemAt(pos), self.tree.columnAt(pos.x()))
+            if target:
+                watched.setCursor(Qt.PointingHandCursor)
+            else:
+                watched.unsetCursor()
+        return super().eventFilter(watched, event)
 
     def open_drafts_folder(self):
         """원고(drafts/영상ID.md)가 저장되는 폴더를 탐색기로 연다. 아직 없으면 빈 폴더를 만들어 연다."""
         folder = os.path.join(self.book.folder, "drafts")
         os.makedirs(folder, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
-
-    def make_cover(self):
-        """지금 목차로 표지를 그려 미리 보여 주고, [사용]을 누르면 책 표지로 저장한다."""
-        data = generate_cover(self.book.meta, book_contents(self.book))
-        if self.book.cover_path and self.book.meta.get("cover_source") != "generated":
-            note = "올려 둔 표지를 이 그림으로 바꿉니다."
-        else:
-            note = "EPUB 만들기에 이 표지가 들어갑니다."
-        if not CoverPreviewDialog(data, note, self).exec():
-            return
-        with open(os.path.join(self.book.folder, "cover.jpg"), "wb") as f:
-            f.write(data)
-        self.book.meta["cover_source"] = "generated"
-        self.book.save()
-        self.log("표지를 만들었습니다.")
-        self.cover_changed.emit(self.book.book_id)
 
     def log(self, text):
         self.log_view.appendPlainText("%s  %s" % (now_text()[11:19], text))
@@ -746,25 +945,3 @@ class BookWindow(QMainWindow):
             fetcher.wait(3000)
         self.closed.emit(self.book.book_id)
         super().closeEvent(event)
-
-
-class CoverPreviewDialog(QDialog):
-    """만든 표지 미리보기. [사용]을 누르면 저장한다."""
-
-    def __init__(self, data, note, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("표지 생성")
-        picture = QLabel()
-        pixmap = QPixmap()
-        pixmap.loadFromData(data)
-        picture.setPixmap(pixmap.scaledToHeight(540, Qt.SmoothTransformation))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("사용")
-        buttons.button(QDialogButtonBox.Cancel).setText("취소")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(picture, alignment=Qt.AlignCenter)
-        layout.addWidget(QLabel(note))
-        layout.addWidget(buttons)
-

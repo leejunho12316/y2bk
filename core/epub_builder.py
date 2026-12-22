@@ -275,8 +275,13 @@ def credits_xhtml(meta, sections, made_date, lang):
               "자동 생성 자막의 음성 인식 오류 때문에 일부 낱말이나 문장은 원래 영상과 다를 수 있습니다. "
               "정확한 내용은 원 영상에서 확인하시기 바랍니다.</p>",
               "<h2>원 영상</h2>",
-              "<p>각 절의 원 영상은 목차에 '원 영상' 링크로 넣어 두었습니다.</p>",
-              "</section>", "</body>"]
+              "<p>각 절의 원 영상은 목차에 '원 영상' 링크로 넣어 두었습니다.</p>"]
+    credit = meta.get("cover_credit") or {}
+    if credit.get("page_url"):                      # 인터넷 그림으로 만든 표지면 그림 출처를 밝힌다
+        lines += ["<h2>표지 그림</h2>",
+                  "<p>%s</p>" % esc(", ".join(x for x in (credit.get("author"), credit.get("license")) if x) or "작자 미상"),
+                  '<p><a href="%s">%s</a></p>' % (esc(credit["page_url"]), esc(credit["page_url"]))]
+    lines += ["</section>", "</body>"]
     return xhtml_doc("출처와 알림", "\n".join(lines), lang)
 
 
@@ -399,10 +404,17 @@ def read_section(book_folder, video_id, info, number):
             sub_no += 1
             mark = "%s-%02d" % (anchor, sub_no)
         rendered.append((kind, value, mark))
-    if title is None:                               # 제목 줄이 없으면 영상 제목을 맨 위에 붙인다
-        title = info.get("title") or video_id
+    custom = (info.get("section_title") or "").strip()     # 목차 편집에서 고친 절 이름
+    if title is None:                               # 제목 줄이 없으면 (고친 이름 또는) 영상 제목을 맨 위에 붙인다
+        title = custom or info.get("title") or video_id
         rendered.insert(0, ("h1", title, anchor))
         blocks.insert(0, ("h1", title))
+    elif custom:                                    # 원고의 제목 줄을 고친 이름으로 바꾼다
+        title = custom
+        first = next(i for i, (kind, _value, _mark) in enumerate(rendered) if kind == "h1")
+        rendered[first] = ("h1", custom, anchor)
+        first = next(i for i, (kind, _value) in enumerate(blocks) if kind == "h1")
+        blocks[first] = ("h1", custom)
     return {"video_id": video_id, "title": title, "channel": info.get("channel", ""),
             "url": info.get("url") or "https://www.youtube.com/watch?v=%s" % video_id,
             "file": anchor + ".xhtml", "anchor": anchor, "rendered": rendered,
@@ -449,7 +461,7 @@ def content_fingerprint(book, sections, cover_bytes):
     for section in sections:
         with open(section["source"], "rb") as f:
             digest.update(section["video_id"].encode() + b"\0" + f.read() + b"\0")
-        digest.update((section["channel"] + "\0" + section["url"]).encode("utf-8"))
+        digest.update((section["channel"] + "\0" + section["url"] + "\0" + section["title"]).encode("utf-8"))
     digest.update(cover_bytes)
     return digest.hexdigest()
 

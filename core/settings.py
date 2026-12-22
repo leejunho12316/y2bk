@@ -11,10 +11,10 @@ SETTINGS_FILE = os.path.join(ROOT, "settings.json")
 
 # (모델 ID, 화면에 보일 이름)
 MODELS = [
-    ("claude-opus-5-5", "Claude Opus 5.5 — 가장 정확함(권장)"),
     ("claude-fable-5-2", "Claude Fable 5.2"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5 — 빠르고 사용량이 적음"),
-    ("claude-haiku-5-5", "Claude Haiku 5.5 — 가장 빠르고 가벼움"),
+    ("claude-opus-5-5", "Claude Opus 5.5 - 가장 정확함(권장)"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5 - 빠르고 사용량이 적음"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5 - 가장 빠르고 가벼움"),
 ]
 DEFAULTS = {"model": "claude-opus-5-5", "concurrency": 2}
 MIN_CONCURRENCY, MAX_CONCURRENCY = 1, 4
