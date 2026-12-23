@@ -567,7 +567,7 @@ class MainWindow(QMainWindow):
             self.close_epub_progress()
             QMessageBox.warning(self, "EPUB 만들기", str(error))
             return
-        book.meta["epub"]["path"] = result["path"]
+        book.meta["epub"]["path"] = os.path.relpath(result["path"], book.folder)   # 책 폴더 기준(폴더를 옮겨도 안 깨지게)
         book.save()
         if generated:
             self.reload_books(select_id=book.book_id)

@@ -11,9 +11,12 @@ from core.epubcheck_tool import prepare_epubcheck
 
 
 def latest_epub(book):
-    """마지막으로 만든 EPUB 파일 경로. 없거나 지워졌으면 None."""
+    """마지막으로 만든 EPUB 파일 경로. 없거나 지워졌으면 None. (book.json에는 책 폴더 기준 위치로 저장돼 있다)"""
     path = (book.meta.get("epub") or {}).get("path")
-    return path if path and os.path.isfile(path) else None
+    if not path:
+        return None
+    path = os.path.join(book.folder, path)
+    return path if os.path.isfile(path) else None
 
 
 def unfinished_videos(book):
