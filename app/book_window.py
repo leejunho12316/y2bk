@@ -4,7 +4,7 @@
     - 영상을 끌어서 위아래로 옮기면 책에 실리는 순서가 바뀐다
     - [장 추가]로 장을 만들고, 영상을 장 위에 놓으면 그 장에 들어간다(장 밖으로 꺼낼 수도 있다)
     - 장 이름은 더블 클릭(또는 F2)으로 고친다
-    - [원고 모두 생성]: 완료되지 않은 영상 전부를 목차 순서대로 만든다(동시 실행 수만큼씩)
+    - [원고 일괄 생성]: 완료되지 않은 영상 전부를 목차 순서대로 만든다(동시 실행 수만큼씩)
     - [원고 폴더]: 작성된 원고(md 파일)가 있는 drafts 폴더를 탐색기로 연다
     - [영상 추가] 또는 브라우저에서 유튜브 링크를 끌어다 놓아 영상을 넣는다
     - [선택 삭제]: 영상은 책에서 빼고, 장은 지우되 안의 영상은 그 자리에 남긴다
@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
                                QRubberBand, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
-from app.dialogs import AddUrlsDialog
+from app.dialogs import AddUrlsDialog, SettingsDialog
 from app.pipeline_runner import PipelineRunner
 from core.book import now_text
 from core.pipeline import VideoPaths
 from app.video_fetcher import VideoFetcher
-from core.settings import MODELS, load_settings
+from core.settings import MODELS, book_settings
 from core.youtube import find_youtube_urls, format_duration
 
 KIND_ROLE = Qt.UserRole          # "chapter" 또는 "video"
@@ -131,7 +131,7 @@ class PinHeader(QHeaderView):
         if logical_index < STATUS_COLUMN:                     # 상태 칸 오른쪽(버튼 앞)부터는 핀이 없다
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#b5bac1"))
+            painter.setBrush(QColor("#dde0e4"))       # 옅은 회색
             painter.drawRoundedRect(QRectF(rect.right() - 2, rect.center().y() - 5, 4, 10), 2, 2)
         painter.restore()
 
@@ -397,6 +397,8 @@ class BookWindow(QMainWindow):
         self.add_button = QPushButton("영상 추가", clicked=self.ask_urls)
         self.chapter_button = QPushButton("장 추가", clicked=self.add_chapter)
         self.remove_button = QPushButton("선택 삭제", clicked=self.remove_selected)
+        self.settings_button = QPushButton("설정", clicked=self.open_settings)
+        self.settings_button.setToolTip("이 책의 원고 생성 설정(모델, 동시에 처리, 이어 쓰기 구간)")
         self.tree = TocTree()
         self.tree.order_changed.connect(self.on_order_changed)
         self.tree.urls_dropped.connect(self.add_from_text)
@@ -410,7 +412,7 @@ class BookWindow(QMainWindow):
         buttons = QHBoxLayout()
         buttons.addWidget(title)
         buttons.addStretch()
-        for button in (self.add_button, self.chapter_button, self.remove_button):
+        for button in (self.add_button, self.chapter_button, self.remove_button, self.settings_button):
             buttons.addWidget(button)
         # 아래: 원고 버튼들과 진행 기록
         self.stop_button = QPushButton("중지", clicked=self.stop_pipeline)
@@ -419,7 +421,7 @@ class BookWindow(QMainWindow):
         self.help_button.setToolTip("절 상태 설명")
         self.help_button.setCursor(Qt.PointingHandCursor)
         self.help_button.clicked.connect(self.show_status_help)
-        self.all_drafts_button = QPushButton("원고 모두 생성", clicked=self.make_all_drafts)
+        self.all_drafts_button = QPushButton("원고 일괄 생성", clicked=self.make_all_drafts)
         self.all_drafts_button.setToolTip("완료되지 않은 영상의 원고를 목차 순서대로 한 번에 만듭니다")
         self.drafts_button = QPushButton("원고 폴더", clicked=self.open_drafts_folder)
         self.drafts_button.setToolTip("작성된 원고(md 파일)가 있는 drafts 폴더를 엽니다")
@@ -506,7 +508,6 @@ class BookWindow(QMainWindow):
             self.tree.addTopLevelItem(self.pending_item(kind, item_id))
         self.filling = False
         self.attach_row_buttons()
-        self.update_counts()
         self.update_buttons()
 
     def video_items(self):
@@ -546,10 +547,6 @@ class BookWindow(QMainWindow):
         button.setText(text)
         button.setEnabled(enabled)
         button.setToolTip(tip)
-
-    def update_counts(self):
-        """아래 상태 줄의 장·영상 수를 맞춘다."""
-        self.statusBar().showMessage("장 %d개 · 영상 %d편" % (len(self.book.chapters()), self.book.video_count()))
 
     def show_status(self, item, status, note):
         """영상 줄 오른쪽에 상태를 색으로 보이고, 마우스를 올리면 사유가 보이게 한다. 줄 버튼도 맞춘다."""
@@ -594,7 +591,6 @@ class BookWindow(QMainWindow):
     def save_tree(self):
         self.book.toc = self.toc_from_tree()
         self.book.save()
-        self.update_counts()
 
     def on_order_changed(self):
         """끌어 옮기면 저장하고, 옮기며 사라진 줄 버튼을 다시 붙인다."""
@@ -789,19 +785,19 @@ class BookWindow(QMainWindow):
         targets = [vid for vid in targets if self.book.videos.get(vid, {}).get("status") != "완료"
                    and vid not in self.runners and vid not in self.waiting]
         if not targets:
-            QMessageBox.information(self, "원고 모두 생성", "새로 만들 원고가 없습니다. 모든 영상이 완료됐거나 진행 중입니다.")
+            QMessageBox.information(self, "원고 일괄 생성", "새로 만들 원고가 없습니다. 모든 영상이 완료됐거나 진행 중입니다.")
             return
 
         # 2. 사용량을 쓰니 한 번 묻는다
         answer = QMessageBox.question(
-            self, "원고 모두 생성", "완료되지 않은 영상 %d편의 원고를 목차 순서대로 만듭니다. "
+            self, "원고 일괄 생성", "완료되지 않은 영상 %d편의 원고를 목차 순서대로 만듭니다. "
             "멈춘 단계가 있는 영상은 거기부터 이어서 합니다.\n\nClaude 사용량을 씁니다. 계속할까요?" % len(targets),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if answer != QMessageBox.Yes:
             return
 
         # 3. 차례로 넣는다(동시 실행 수가 차면 나머지는 '대기'로 줄을 선다)
-        self.log("원고 모두 생성: %d편" % len(targets))
+        self.log("원고 일괄 생성: %d편" % len(targets))
         for video_id in targets:
             self.make_draft(video_id)
 
@@ -816,7 +812,7 @@ class BookWindow(QMainWindow):
         """영상 한 편의 원고 만들기를 시작한다. 동시 실행 수가 찼으면 차례를 기다리게 한다."""
         if video_id in self.runners or video_id in self.waiting:
             return
-        if len(self.runners) >= load_settings()["concurrency"]:
+        if len(self.runners) >= book_settings(self.book)["concurrency"]:
             self.waiting.append(video_id)
             self.set_video_status(video_id, "대기", "차례를 기다리는 중")
             self.update_buttons()
@@ -824,9 +820,10 @@ class BookWindow(QMainWindow):
         self.start_runner(video_id)
 
     def start_runner(self, video_id):
-        settings = load_settings()
+        settings = book_settings(self.book)
         job = self.job_for(video_id)
-        runner = PipelineRunner(self.book.folder, self.book.title, [job], 1, settings["model"], parent=self)
+        runner = PipelineRunner(self.book.folder, self.book.title, [job], 1, settings["model"], parent=self,
+                                section_minutes=settings.get("section_minutes", 5))
         runner.status_changed.connect(self.set_video_status)
         runner.finished.connect(lambda vid=video_id: self.on_runner_finished(vid))
         self.runners[video_id] = runner
@@ -916,6 +913,14 @@ class BookWindow(QMainWindow):
             else:
                 watched.unsetCursor()
         return super().eventFilter(watched, event)
+
+    def open_settings(self):
+        """이 책의 설정 창. 저장하면 book.json에 넣는다(다음에 시작하는 원고부터 적용)."""
+        dialog = SettingsDialog(book_settings(self.book), self.book.title, self)
+        if dialog.exec():
+            self.book.settings = dialog.values()
+            self.book.save()
+            self.log("설정을 저장했습니다(다음에 시작하는 원고부터 적용).")
 
     def open_drafts_folder(self):
         """원고(drafts/영상ID.md)가 저장되는 폴더를 탐색기로 연다. 아직 없으면 빈 폴더를 만들어 연다."""

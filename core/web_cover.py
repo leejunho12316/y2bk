@@ -23,7 +23,7 @@ CLAUDE_TOOLS = "WebSearch,WebFetch,Read,Write"     # 인터넷 검색·페이지
 MAX_CONTENTS = 30            # 프롬프트에 넣을 장·절 제목 수
 MAX_DOWNLOAD = 30 * 1024 * 1024
 MIN_SIDE = 800               # 이보다 작은 그림은 표지로 쓰기에 흐려서 건너뛴다
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) yt2bk/1.0"     # 브라우저가 아니면 막는 사이트가 있다
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) y2bk/1.0"     # 브라우저가 아니면 막는 사이트가 있다
 
 
 class CoverError(Exception):

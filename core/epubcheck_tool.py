@@ -1,6 +1,6 @@
 """EPUB 표준 검사 도구(epubcheck)를 사용자가 따로 설치하지 않아도 쓰게 한다.
 
-epubcheck는 Java 프로그램이라 Java 실행 환경도 필요하다. 둘 다 처음 한 번만 받아 yt2bk/tools/에 둔다.
+epubcheck는 Java 프로그램이라 Java 실행 환경도 필요하다. 둘 다 처음 한 번만 받아 y2bk/tools/에 둔다.
     - Java: 컴퓨터에 이미 있으면 그것을 쓴다(PATH, JAVA_HOME, 흔한 설치 위치).
             없으면 Eclipse Temurin JRE 21(무료, 약 47MB)을 받는다.
     - epubcheck: W3C 공식 배포판 5.3.0(무료, 약 32MB)을 받는다. 버전을 고정해 검사 결과가 바뀌지 않게 한다.
@@ -49,7 +49,7 @@ def download_zip(url, folder, name, progress):
     """url의 zip을 받아 folder에 푼다. 다 풀린 뒤에만 제자리로 옮겨, 중간에 끊겨도 망가진 파일이 남지 않게 한다."""
     os.makedirs(TOOLS_DIR, exist_ok=True)
     temp_zip = os.path.join(TOOLS_DIR, name + ".download")
-    request = urllib.request.Request(url, headers={"User-Agent": "yt2bk"})
+    request = urllib.request.Request(url, headers={"User-Agent": "y2bk"})
     with urllib.request.urlopen(request, timeout=60) as response, open(temp_zip, "wb") as f:
         total = int(response.headers.get("Content-Length") or 0)
         done, last = 0, -10

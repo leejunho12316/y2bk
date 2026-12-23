@@ -4,10 +4,10 @@ import os
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout)
+                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from core.cover import IMAGE_EXTENSIONS
-from core.settings import MAX_CONCURRENCY, MIN_CONCURRENCY, MODELS, load_settings, save_settings
+from core.settings import MAX_CONCURRENCY, MIN_CONCURRENCY, MODELS, SECTION_CHOICES
 
 COVER_PREVIEW = (180, 270)      # 표지 미리보기 크기(2:3)
 KEEP_COVER = object()           # 표지를 건드리지 않음
@@ -174,33 +174,45 @@ class NewBookDialog(MetadataDialog):
         return self.values()["title"]
 
 
-class SettingsDialog(QDialog):
-    """설정: 원고 생성 모델, 동시에 처리할 편수. (EPUB 표준 검사 도구는 프로그램이 알아서 받는다)"""
+def choice_box(choices, current):
+    """[(값, 보일 글자), ...] 중에서 고르는 드롭다운. current는 설정을 읽을 때 이미 목록 안의 값으로 맞춰져 있다."""
+    box = QComboBox()
+    for value, label in choices:
+        box.addItem(label, value)
+    box.setCurrentIndex(max(0, box.findData(current)))
+    return box
 
-    def __init__(self, parent=None, path=None):
+
+class SettingsDialog(QDialog):
+    """책 한 권의 설정: 원고 생성 모델, 동시에 처리할 편수, 이어 쓰기 구간. [저장]을 누르면 values()를 책에 저장한다.
+    (EPUB 표준 검사 도구는 프로그램이 알아서 받는다)"""
+
+    def __init__(self, values, title="", parent=None):
         super().__init__(parent)
-        self.setWindowTitle("설정")
-        self.path = path
-        values = load_settings(path) if path else load_settings()
+        self.setWindowTitle("설정 - %s" % title if title else "설정")
 
         # 1. 원고 생성
         self.model_box = QComboBox()
         for model_id, label in MODELS:
             self.model_box.addItem(label, model_id)
         self.model_box.setCurrentIndex(max(0, self.model_box.findData(values["model"])))
-        self.concurrency_box = QSpinBox(minimum=MIN_CONCURRENCY, maximum=MAX_CONCURRENCY, value=values["concurrency"])
-        self.concurrency_box.setSuffix("편")
+        self.concurrency_box = choice_box([(n, "%d편" % n) for n in range(MIN_CONCURRENCY, MAX_CONCURRENCY + 1)],
+                                          values["concurrency"])
+        self.section_box = choice_box([(n, "%d분" % n if n else "없음") for n in SECTION_CHOICES], values["section_minutes"])
 
         form = QFormLayout()
         form.addRow(QLabel("<b>원고 생성</b>"))
         form.addRow("모델", self.model_box)
         form.addRow("동시에 처리", self.concurrency_box)
-        form.addRow(QLabel('<span style="color:#7a8089;">원고 작성과 검수에 여기서 고른 모델을 씁니다.</span>'))
+        form.addRow("이어 쓰기 구간", self.section_box)
+        form.addRow(QLabel('<span style="color:#7a8089;">이 책에만 적용됩니다. 원고 작성·검수·표지 생성에 여기서 고른 모델을 씁니다.<br>'
+                           '이어 쓰기 구간: 대본을 이 길이씩 나눠 차례로 이어 씁니다. 짧을수록 빠뜨리는 내용이 줄고,<br>'
+                           '없음이면 한 번에 씁니다.</span>'))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("저장")
         buttons.button(QDialogButtonBox.Cancel).setText("취소")
-        buttons.accepted.connect(self.save)
+        buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -208,12 +220,5 @@ class SettingsDialog(QDialog):
         self.resize(460, 0)
 
     def values(self):
-        return {"model": self.model_box.currentData(), "concurrency": self.concurrency_box.value()}
-
-    def save(self):
-        try:
-            save_settings(self.values(), self.path) if self.path else save_settings(self.values())
-        except OSError as error:
-            QMessageBox.warning(self, "설정", "설정을 저장하지 못했습니다.\n\n%s" % error)
-            return
-        self.accept()
+        return {"model": self.model_box.currentData(), "concurrency": self.concurrency_box.currentData(),
+                "section_minutes": self.section_box.currentData()}

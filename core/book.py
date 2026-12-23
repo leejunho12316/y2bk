@@ -7,6 +7,7 @@ book.json 모양
                {"type": "video", "id": "영상ID"}                                    장에 넣지 않은 영상
              책으로 만들면 장은 책의 장, 영상 한 편(원고 한 편)은 그 장 안의 절이 된다.
     videos : 영상ID → {title, channel, url, duration, status, note}
+    settings : 이 책의 원고 생성 설정 {model, concurrency, section_minutes}. 빠진 칸은 프로그램 기본값(core.settings)
 
 책 폴더 안에는 지금 작업 방식과 같은 중간 산출물 폴더를 둔다.
     scripts_raw/  drafts/  reviews/  epub/  cover.jpg
@@ -49,11 +50,12 @@ def upgrade_toc(toc, pool=None):
 class Book:
     """책 폴더 하나. 값은 속성으로 고치고 save()로 저장한다."""
 
-    def __init__(self, folder, meta, toc=None, videos=None):
+    def __init__(self, folder, meta, toc=None, videos=None, settings=None):
         self.folder = folder
         self.meta = meta
         self.toc = toc or []
         self.videos = videos or {}
+        self.settings = settings or {}
 
     # ---------------------------------------------------------------- 만들기·읽기·저장
     @classmethod
@@ -75,7 +77,8 @@ class Book:
             data = json.load(f)
         meta = empty_meta(data.get("meta", {}).get("title", ""))
         meta.update(data.get("meta", {}))      # 나중에 메타데이터 칸이 늘어도 옛 파일을 읽을 수 있게
-        return cls(folder, meta, upgrade_toc(data.get("toc"), data.get("pool")), data.get("videos"))
+        return cls(folder, meta, upgrade_toc(data.get("toc"), data.get("pool")), data.get("videos"),
+                   data.get("settings") if isinstance(data.get("settings"), dict) else {})
 
     def save(self):
         """임시 파일에 쓴 뒤 바꿔 넣어, 저장 중에 프로그램이 꺼져도 파일이 깨지지 않게 한다."""
@@ -86,7 +89,7 @@ class Book:
         path = os.path.join(self.folder, BOOK_FILE)
         temp_path = path + ".tmp"
         with open(temp_path, "w", encoding="utf-8") as f:
-            json.dump({"meta": self.meta, "toc": self.toc, "videos": self.videos},
+            json.dump({"meta": self.meta, "toc": self.toc, "videos": self.videos, "settings": self.settings},
                       f, ensure_ascii=False, indent=2)
         os.replace(temp_path, path)
 

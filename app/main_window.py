@@ -15,9 +15,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QProgre
 
 from app.book_window import BookWindow
 from app.cover_tasks import CoverHistoryDialog, CoverWorker
-from app.dialogs import KEEP_COVER, MetadataDialog, NewBookDialog, SettingsDialog
+from app.dialogs import KEEP_COVER, MetadataDialog, NewBookDialog
 from app.epub_tasks import EpubCheckWorker, latest_epub, unfinished_videos
 from core.book import Book
+from core.settings import book_settings
 from core.cover_history import add_to_history, load_history, use_history_cover
 from core.cover import book_contents, make_no_cover_image, read_or_generate_cover, remove_cover, set_cover
 from core.epub_builder import BuildError, build_epub
@@ -273,7 +274,7 @@ class MainWindow(QMainWindow):
         self.spinner_timer = QTimer(self, interval=60)      # 표지를 만드는 책 위의 로딩 표시를 돌린다
         self.spinner_timer.timeout.connect(self.turn_spinner)
 
-        self.setWindowTitle("yt2bk")
+        self.setWindowTitle("y2bk")
         self.setStyleSheet(STYLE)
         self.build_toolbar()
         self.build_grid()
@@ -312,13 +313,8 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         bar.addWidget(spacer)
-        self.settings_action = QAction("설정", self, triggered=self.open_settings)
         self.trash_action = QAction("휴지통", self, triggered=self.open_trash)
-        bar.addAction(self.settings_action)
         bar.addAction(self.trash_action)
-
-    def open_settings(self):
-        SettingsDialog(self).exec()
 
     def build_grid(self):
         """표지를 왼쪽에서 오른쪽으로, 창 폭에 맞춰 줄을 바꿔 가며 늘어놓는 격자."""
@@ -481,7 +477,7 @@ class MainWindow(QMainWindow):
         """뒤에서 표지를 만든다. 그동안 격자의 그 책 표지 위에 도는 로딩 표시를 얹는다."""
         if book.book_id in self.cover_workers:
             return
-        worker = CoverWorker(book.folder, dict(book.meta), book_contents(book), self)
+        worker = CoverWorker(book.folder, dict(book.meta), book_contents(book), book_settings(book)["model"], self)
         book_id, title = book.book_id, book.title
         worker.progress.connect(lambda text: self.statusBar().showMessage("표지 생성 「%s」: %s" % (title, text)))
         worker.done.connect(lambda data, credit: self.on_cover_made(book_id, data, credit))

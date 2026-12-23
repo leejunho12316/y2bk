@@ -32,7 +32,7 @@ HREF_ROLE = Qt.UserRole
 # 본문을 CSS 다단(column)으로 창 높이에 맞춰 옆으로 흘리고, 창 폭만큼씩 옆으로 옮겨 한 쪽씩 보여 준다.
 # 창이 넓으면 두 단을 한 화면에 펼친다(두 쪽 보기).
 PAGED_JS = r"""
-window.yt2bk = window.yt2bk || (function () {
+window.y2bk = window.y2bk || (function () {
   var page = 0;
   function columns() {
     // 표지·제목·장 제목처럼 한 장짜리 페이지는 펼치지 않고 한 쪽으로 가운데에 보인다
@@ -43,8 +43,8 @@ window.yt2bk = window.yt2bk || (function () {
   function layout() {
     var m = margin(), top = 44, n = columns();
     var w = window.innerWidth, h = window.innerHeight - 2 * top;
-    var s = document.getElementById('yt2bk-paged');
-    if (!s) { s = document.createElement('style'); s.id = 'yt2bk-paged'; document.head.appendChild(s); }
+    var s = document.getElementById('y2bk-paged');
+    if (!s) { s = document.createElement('style'); s.id = 'y2bk-paged'; document.head.appendChild(s); }
     s.textContent =
       'html{overflow:hidden !important;height:' + window.innerHeight + 'px !important;margin:0 !important;' +
       'padding:0 0 0 ' + m + 'px !important;}' +
@@ -79,7 +79,7 @@ class EpubBook:
 
     def __init__(self, path):
         self.path = path
-        self.folder = tempfile.mkdtemp(prefix="yt2bk_view_")
+        self.folder = tempfile.mkdtemp(prefix="y2bk_view_")
         with zipfile.ZipFile(path) as z:
             for name in z.namelist():                       # 폴더 밖으로 나가는 이름은 풀지 않는다
                 target = os.path.normpath(os.path.join(self.folder, name))
@@ -270,7 +270,7 @@ class EpubViewer(QMainWindow):
 
     def go_page(self, page):
         self.page = max(0, min(page, self.page_count - 1))
-        self.view.page().runJavaScript("yt2bk.go(%d)" % self.page)
+        self.view.page().runJavaScript("y2bk.go(%d)" % self.page)
         self.update_page_label()
 
     def on_load_finished(self, ok):
@@ -278,7 +278,7 @@ class EpubViewer(QMainWindow):
         if not ok:
             return
         self.view.setZoomFactor(self.zoom)
-        self.view.page().runJavaScript(PAGED_JS + "\nyt2bk.setup();", 0, self.on_paged)
+        self.view.page().runJavaScript(PAGED_JS + "\ny2bk.setup();", 0, self.on_paged)
         if self.view.focusProxy() is not None:
             self.view.focusProxy().installEventFilter(self)
 
@@ -289,7 +289,7 @@ class EpubViewer(QMainWindow):
         elif self.landing == "first":
             self.go_page(0)
         else:
-            self.view.page().runJavaScript("yt2bk.pageOf(%s)" % json.dumps(self.landing), 0,
+            self.view.page().runJavaScript("y2bk.pageOf(%s)" % json.dumps(self.landing), 0,
                                            lambda page: self.go_page(int(page or 0)))
 
     def on_resized_count(self, count):
@@ -301,7 +301,7 @@ class EpubViewer(QMainWindow):
         """글자 크기를 바꾸면 쪽이 다시 나뉜다(js가 창 크기 변화로 알아서 다시 나눈다)."""
         self.zoom = max(0.6, min(2.5, round(zoom, 2)))
         self.view.setZoomFactor(self.zoom)
-        QTimer.singleShot(150, lambda: self.view.page().runJavaScript("yt2bk.relayout()", 0, self.on_resized_count))
+        QTimer.singleShot(150, lambda: self.view.page().runJavaScript("y2bk.relayout()", 0, self.on_resized_count))
 
     def eventFilter(self, watched, event):
         """마우스 휠: 아래로 굴리면 다음 쪽, 위로 굴리면 이전 쪽(Ctrl+휠은 글자 크기)."""
@@ -313,7 +313,7 @@ class EpubViewer(QMainWindow):
                 self.turn(-1 if dy > 0 else 1)
             return True
         if event.type() == QEvent.Resize and watched is self.view:
-            QTimer.singleShot(100, lambda: self.view.page().runJavaScript("yt2bk.relayout()", 0,
+            QTimer.singleShot(100, lambda: self.view.page().runJavaScript("y2bk.relayout()", 0,
                                                                           self.on_resized_count))
         return super().eventFilter(watched, event)
 

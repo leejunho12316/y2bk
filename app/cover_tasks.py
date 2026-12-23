@@ -6,7 +6,6 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListView, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout)
 
-from core.settings import load_settings
 from core.web_cover import CoverError, make_web_cover
 
 THUMB_SIZE = QSize(160, 240)     # 기록 창의 표지 크기(2:3)
@@ -21,11 +20,12 @@ class CoverWorker(QThread):
     done = Signal(bytes, dict)
     failed = Signal(str)
 
-    def __init__(self, book_folder, meta, contents, parent=None):
+    def __init__(self, book_folder, meta, contents, model, parent=None):
         super().__init__(parent)
         self.book_folder = book_folder
         self.meta = meta
         self.contents = contents
+        self.model = model          # 그 책의 설정에서 고른 모델
         self.stop_event = threading.Event()
 
     def stop(self):
@@ -35,7 +35,7 @@ class CoverWorker(QThread):
     def run(self):
         try:
             data, credit = make_web_cover(self.book_folder, self.meta, self.contents, self.progress.emit,
-                                          self.stop_event, load_settings()["model"])
+                                          self.stop_event, self.model)
         except CoverError as error:
             self.failed.emit("중지됨" if self.stop_event.is_set() else str(error))
             return

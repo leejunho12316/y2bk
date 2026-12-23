@@ -1,4 +1,4 @@
-"""yt2bk 실행 파일. yt2bk 폴더에서 `.venv\\Scripts\\python.exe main.py` 또는 run.bat으로 실행한다."""
+"""y2bk 실행 파일. y2bk 폴더에서 `.venv\\Scripts\\python.exe main.py` 또는 run.bat으로 실행한다."""
 import os
 import sys
 
@@ -15,7 +15,7 @@ from core.library import Library  # noqa: E402
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("yt2bk")
+    app.setApplicationName("y2bk")
     app.setFont(QFont("Malgun Gothic", 10))
     window = MainWindow(Library(os.path.join(HERE, "library")), os.path.join(HERE, "assets"))
     window.show()

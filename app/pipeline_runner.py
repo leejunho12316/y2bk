@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Signal
 
-from core.pipeline import DEFAULT_CONCURRENCY, process_video
+from core.pipeline import DEFAULT_CONCURRENCY, SECTION_MINUTES, process_video
 
 
 class PipelineRunner(QObject):
@@ -19,13 +19,15 @@ class PipelineRunner(QObject):
     status_changed = Signal(str, str, str)
     finished = Signal()
 
-    def __init__(self, book_folder, book_title, jobs, concurrency=DEFAULT_CONCURRENCY, model=None, parent=None):
+    def __init__(self, book_folder, book_title, jobs, concurrency=DEFAULT_CONCURRENCY, model=None, parent=None,
+                 section_minutes=SECTION_MINUTES):
         super().__init__(parent)
         self.book_folder = book_folder
         self.book_title = book_title
         self.jobs = list(jobs)
         self.concurrency = concurrency
         self.model = model
+        self.section_minutes = section_minutes
         self.stop_event = threading.Event()
         self.thread = None
 
@@ -52,5 +54,6 @@ class PipelineRunner(QObject):
             return
         report = lambda status, note: self.status_changed.emit(video_id, status, note)  # noqa: E731
         status, note = process_video(self.book_folder, video_id, info, self.book_title, chapter, report,
-                                     self.stop_event, self.model)
+                                     self.stop_event, self.model,
+                                     self.section_minutes)
         self.status_changed.emit(video_id, status, note)

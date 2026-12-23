@@ -121,7 +121,7 @@ class FakeRunner:
     """Claude를 부르지 않는 가짜 실행기. 시작된 것을 기록해 두고, finish()로 끝낸다."""
     started = []
 
-    def __init__(self, folder, title, jobs, concurrency, model, parent=None):
+    def __init__(self, folder, title, jobs, concurrency, model, parent=None, section_minutes=5):
         self.jobs, self.stopped, self.thread = jobs, False, None
         self.on_status, self.on_finished = [], []
         self.status_changed = _Hook(self.on_status)
@@ -153,7 +153,8 @@ def runner_window(window, monkeypatch):
     import app.book_window as bw
     FakeRunner.started = []
     monkeypatch.setattr(bw, "PipelineRunner", FakeRunner)
-    monkeypatch.setattr(bw, "load_settings", lambda: {"model": "claude-sonnet-5-5", "concurrency": 2})
+    monkeypatch.setattr(bw, "book_settings", lambda book: {"model": "claude-sonnet-5-5", "concurrency": 2,
+                                                           "section_minutes": 5})
     yield window
     window.runners, window.waiting = {}, []      # 닫을 때 '원고를 만드는 중' 확인 창이 뜨지 않게
 
